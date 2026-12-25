@@ -12,8 +12,10 @@
  *   state.board rectangle is scaled uniformly, centred, and inset by a small
  *   margin.
  * - canvasToWorld(state, canvasX, canvasY) -> { x, y } in world units.
- * - planetAt(state, canvasX, canvasY) -> planet id, or null. Hit radii are
- *   generously padded around each planet so it is easy to grab with a mouse.
+ * - planetAt(state, canvasX, canvasY, options = {}) -> planet id, or null.
+ *   Hit radii are generously padded around each planet so it is easy to grab
+ *   with a mouse. With `{ touch: true }` the hit circle is larger so a thumb
+ *   can grab a planet without covering it.
  * - draw(ctx, state, view = {}) -> draws the complete board in one frame.
  *
  * `view` shape
@@ -21,8 +23,17 @@
  * {
  *   sources: number[],                         // planet ids selected to send
  *   pointer: { x, y } | null,                  // logical canvas pixels
- *   target: number | null                       // planet id under the pointer
+ *   target: number | null,                      // planet id under the pointer
+ *   touch: boolean,                            // true during a touch drag
+ *   labelScale: number                         // 1 at 1280px wide, up to 2.5
  * }
+ *
+ * When `touch` is false or absent and `labelScale` is absent or 1, every
+ * drawing call is the same as on a desktop mouse. `labelScale` multiplies
+ * count-pill font size, height, horizontal padding and measured width so
+ * numbers keep their CSS-pixel size on a smaller canvas; values outside
+ * 1..2.5 are clamped. Touch drags add larger rings and a thicker, outlined
+ * drag line so the gesture stays visible around a finger.
  *
  * All ships are drawn by calling the registered ship kind's
  * `draw(ctx, fleet, shipView)` generically. The renderer supplies the scale
@@ -66,6 +77,8 @@ const TAU = Math.PI * 2;
 const MARGIN = 28;
 const PLANET_HIT_MIN = 52;
 const PLANET_HIT_PAD = 40;
+const PLANET_TOUCH_HIT_MIN = 64;
+const PLANET_TOUCH_HIT_PAD = 52;
 const ORBIT_GLYPH_CAP = 24;
 const FLIGHT_GLYPH_CAP = 8;
 const ORBIT_BASE_GAP = 19;
@@ -74,9 +87,12 @@ const LABEL_EDGE_MARGIN = 4;
 const LABEL_GAP = 2;
 const LABEL_DIRECTIONS = 16;
 const LABEL_RINGS = 6;
+const LABEL_RINGS_LARGE = 12;
 const LABEL_FIRST_RING_STEP = 12;
 const LABEL_RING_STEP = 14;
 const LABEL_RING_GROWTH = 6;
+const LABEL_SCALE_MIN = 1;
+const LABEL_SCALE_MAX = 2.5;
 const LABEL_DIRECTION_OFFSETS = [
   0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8,
 ];
@@ -137,9 +153,12 @@ export function canvasToWorld(state, canvasX, canvasY) {
   };
 }
 
-export function planetAt(state, canvasX, canvasY) {
+export function planetAt(state, canvasX, canvasY, options = {}) {
   if (!state || !Array.isArray(state.planets)) return null;
+  const touch = Boolean(options && options.touch === true);
   const transform = boardTransform(state);
+  const hitMin = touch ? PLANET_TOUCH_HIT_MIN : PLANET_HIT_MIN;
+  const hitPad = touch ? PLANET_TOUCH_HIT_PAD : PLANET_HIT_PAD;
   let found = null;
   let bestDistance = Infinity;
 
@@ -147,8 +166,8 @@ export function planetAt(state, canvasX, canvasY) {
     const x = transform.offsetX + planet.x * transform.scale;
     const y = transform.offsetY + planet.y * transform.scale;
     const hitRadius = Math.max(
-      PLANET_HIT_MIN,
-      planet.radius * transform.scale + PLANET_HIT_PAD,
+      hitMin,
+      planet.radius * transform.scale + hitPad,
     );
     const dx = canvasX - x;
     const dy = canvasY - y;
@@ -165,6 +184,8 @@ export function planetAt(state, canvasX, canvasY) {
 export function draw(ctx, state, view = {}) {
   if (!ctx || !state || !Array.isArray(state.planets)) return;
   const safeView = view && typeof view === 'object' ? view : {};
+  const touch = safeView.touch === true;
+  const labelScale = sanitizeLabelScale(safeView.labelScale);
   const transform = boardTransform(state);
 
   const planetsById = new Map();
@@ -188,7 +209,7 @@ export function draw(ctx, state, view = {}) {
     );
   }
 
-  const labelLayout = placeCountLabels(ctx, state, transform, orbitLayout);
+  const labelLayout = placeCountLabels(ctx, state, transform, orbitLayout, labelScale);
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -221,8 +242,25 @@ export function draw(ctx, state, view = {}) {
     });
   }
 
-  drawDragLines(ctx, state, safeView, planetsById, orbitLayout, transform);
-  drawSelectionHighlights(ctx, state, safeView, planetsById, transform);
+  drawDragLines(
+    ctx,
+    state,
+    safeView,
+    planetsById,
+    orbitLayout,
+    transform,
+    touch,
+    labelScale,
+  );
+  drawSelectionHighlights(
+    ctx,
+    state,
+    safeView,
+    planetsById,
+    transform,
+    touch,
+    labelScale,
+  );
 
   ctx.restore();
 }
@@ -240,6 +278,12 @@ function hashUnit(seed, index, salt) {
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
+}
+
+function sanitizeLabelScale(value) {
+  const scale = Number(value);
+  if (!Number.isFinite(scale)) return 1;
+  return clamp(scale, LABEL_SCALE_MIN, LABEL_SCALE_MAX);
 }
 
 function countText(value) {
@@ -324,6 +368,32 @@ function pillWidthFor(ctx, text, font, height, paddingX) {
   const textWidth = ctx.measureText ? ctx.measureText(text).width : text.length * 7;
   ctx.restore();
   return Math.max(height + 6, textWidth + paddingX * 2);
+}
+
+function scaledFont(font, labelScale) {
+  if (labelScale === 1) return font;
+  return font.replace(/(\d+(?:\.\d+)?)px/, (match, size) => {
+    const scaled = Number(size) * labelScale;
+    return `${Number(scaled.toFixed(4))}px`;
+  });
+}
+
+function countLabelMetrics(ctx, text, baseFont, baseHeight, basePaddingX, labelScale) {
+  const baseWidth = pillWidthFor(ctx, text, baseFont, baseHeight, basePaddingX);
+  if (labelScale === 1) {
+    return {
+      font: baseFont,
+      height: baseHeight,
+      paddingX: basePaddingX,
+      width: baseWidth,
+    };
+  }
+  return {
+    font: scaledFont(baseFont, labelScale),
+    height: baseHeight * labelScale,
+    paddingX: basePaddingX * labelScale,
+    width: baseWidth * labelScale,
+  };
 }
 
 function rectFromCenter(x, y, width, height) {
@@ -426,12 +496,13 @@ function orbitGlyphPosition(planetId, lane, laneIndex, slot, center) {
   };
 }
 
-function labelCandidatePositions(label) {
+function labelCandidatePositions(label, labelScale) {
   const halfDiagonal = Math.hypot(label.width / 2, label.height / 2);
   const nextClear = label.clearRadius + halfDiagonal + 6;
   const ringDistances = [label.baseDistance];
   let distance = Math.max(label.baseDistance + LABEL_FIRST_RING_STEP, nextClear);
-  for (let ring = 1; ring < LABEL_RINGS; ring += 1) {
+  const ringCount = labelScale > 1 ? LABEL_RINGS_LARGE : LABEL_RINGS;
+  for (let ring = 1; ring < ringCount; ring += 1) {
     ringDistances.push(distance);
     distance += LABEL_RING_STEP + ring * LABEL_RING_GROWTH;
   }
@@ -463,7 +534,7 @@ function labelFallbackScore(rect, obstacles) {
   return score;
 }
 
-function placeCountLabels(ctx, state, transform, orbitLayout) {
+function placeCountLabels(ctx, state, transform, orbitLayout, labelScale) {
   const obstacles = [];
   const labels = [];
 
@@ -494,19 +565,27 @@ function placeCountLabels(ctx, state, transform, orbitLayout) {
 
         if (fleet.count > glyphs && fleet.owner !== planet.owner) {
           const text = countText(fleet.count);
-          const width = pillWidthFor(ctx, text, FONT_BADGE_SMALL, 17, 6);
+          const metrics = countLabelMetrics(
+            ctx,
+            text,
+            FONT_BADGE_SMALL,
+            17,
+            6,
+            labelScale,
+          );
           const clearRadius = Math.max(layout.extent, lane.radius + lane.plateOuter);
           const baseAngle = ORBIT_BADGE_ANGLES[badgeSlot % ORBIT_BADGE_ANGLES.length];
-          const baseDistance = clearRadius + Math.hypot(width / 2, 17 / 2) + 6;
+          const baseDistance =
+            clearRadius + Math.hypot(metrics.width / 2, metrics.height / 2) + 6;
           labels.push({
             target: 'fleet',
             fleetId: fleet.id,
             sequence: labels.length,
             text,
-            width,
-            height: 17,
-            paddingX: 6,
-            font: FONT_BADGE_SMALL,
+            width: metrics.width,
+            height: metrics.height,
+            paddingX: metrics.paddingX,
+            font: metrics.font,
             accent: ownerColor(fleet.owner),
             anchor: center,
             preferred: {
@@ -535,19 +614,20 @@ function placeCountLabels(ctx, state, transform, orbitLayout) {
     }
 
     const text = countText(fleet.count);
-    const width = pillWidthFor(ctx, text, FONT_BADGE_SMALL, 17, 6);
+    const metrics = countLabelMetrics(ctx, text, FONT_BADGE_SMALL, 17, 6, labelScale);
     const clearRadius = glyphLayout.glyphSpread + glyphLayout.plateOuter;
     const baseAngle = glyphLayout.heading + Math.PI;
-    const baseDistance = clearRadius + Math.hypot(width / 2, 17 / 2) + 6;
+    const baseDistance =
+      clearRadius + Math.hypot(metrics.width / 2, metrics.height / 2) + 6;
     labels.push({
       target: 'fleet',
       fleetId: fleet.id,
       sequence: labels.length,
       text,
-      width,
-      height: 17,
-      paddingX: 6,
-      font: FONT_BADGE_SMALL,
+      width: metrics.width,
+      height: metrics.height,
+      paddingX: metrics.paddingX,
+      font: metrics.font,
       accent: ownerColor(fleet.owner),
       anchor: center,
       preferred: {
@@ -567,7 +647,7 @@ function placeCountLabels(ctx, state, transform, orbitLayout) {
     const hasOrbit = layout && layout.extent > 0;
     const owner = planet.owner === 0 || planet.owner === 1 ? planet.owner : null;
     const text = countText(planet.ships);
-    const width = pillWidthFor(ctx, text, FONT_BADGE, 20, 8);
+    const metrics = countLabelMetrics(ctx, text, FONT_BADGE, 20, 8, labelScale);
     const baseDistance = hasOrbit ? layout.extent + 14 : radius + 25;
     const baseAngle = Math.PI / 2;
     labels.push({
@@ -575,10 +655,10 @@ function placeCountLabels(ctx, state, transform, orbitLayout) {
       planetId: planet.id,
       sequence: labels.length,
       text,
-      width,
-      height: 20,
-      paddingX: 8,
-      font: FONT_BADGE,
+      width: metrics.width,
+      height: metrics.height,
+      paddingX: metrics.paddingX,
+      font: metrics.font,
       accent: owner === null ? NEUTRAL : SIDE_COLORS[owner],
       anchor: center,
       preferred: {
@@ -601,7 +681,7 @@ function placeCountLabels(ctx, state, transform, orbitLayout) {
 
   const placements = { planets: new Map(), fleets: new Map() };
   for (const label of labels) {
-    const candidates = labelCandidatePositions(label);
+    const candidates = labelCandidatePositions(label, labelScale);
     let chosen = candidates[0];
     let bestScore = Infinity;
     for (const candidate of candidates) {
@@ -1240,7 +1320,16 @@ function drawDeathFeedback(ctx, state, transform) {
   }
 }
 
-function drawDragLines(ctx, state, view, planetsById, orbitLayout, transform) {
+function drawDragLines(
+  ctx,
+  state,
+  view,
+  planetsById,
+  orbitLayout,
+  transform,
+  touch,
+  labelScale,
+) {
   if (!Array.isArray(view.sources) || !view.pointer) return;
   const pointerX = Number(view.pointer.x);
   const pointerY = Number(view.pointer.y);
@@ -1265,20 +1354,30 @@ function drawDragLines(ctx, state, view, planetsById, orbitLayout, transform) {
       endX = targetCenter.x;
       endY = targetCenter.y;
       const targetLayout = orbitLayout.get(targetPlanet.id);
-      endPad = Math.max(
-        targetPlanet.radius * transform.scale + 17,
-        targetLayout ? targetLayout.extent + 10 : 0,
-      );
+      if (touch) {
+        const outerRing = targetPlanet.radius * transform.scale + 18 + 20 * labelScale;
+        endPad = Math.max(
+          outerRing + 8,
+          targetLayout ? targetLayout.extent + 20 : 0,
+        );
+      } else {
+        endPad = Math.max(
+          targetPlanet.radius * transform.scale + 17,
+          targetLayout ? targetLayout.extent + 10 : 0,
+        );
+      }
     }
 
     const dx = endX - sourceCenter.x;
     const dy = endY - sourceCenter.y;
     const distance = Math.hypot(dx, dy);
     const sourceLayout = orbitLayout.get(source.id);
-    const startPad = Math.max(
-      sourceRadius + 15,
-      sourceLayout ? sourceLayout.extent + 8 : 0,
-    );
+    const startPad = touch
+      ? Math.max(sourceRadius + 24, sourceLayout ? sourceLayout.extent + 20 : 0)
+      : Math.max(
+          sourceRadius + 15,
+          sourceLayout ? sourceLayout.extent + 8 : 0,
+        );
     if (distance <= startPad + endPad + 4) continue;
 
     const ux = dx / distance;
@@ -1289,6 +1388,57 @@ function drawDragLines(ctx, state, view, planetsById, orbitLayout, transform) {
     const tipY = endY - uy * endPad;
     const light = ownerLight(source.owner);
     const color = ownerColor(source.owner);
+
+    if (touch) {
+      const haloWidth = 12 + 2 * labelScale;
+      const outlineWidth = 8 + 2 * labelScale;
+      const coreWidth = 4 + 1.2 * labelScale;
+      const arrowSize = 14 + 3 * labelScale;
+      const arrowOutline = 2.5 + 0.8 * labelScale;
+      const startDot = 5.5 + 1.5 * labelScale;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(tipX, tipY);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.4;
+      ctx.lineWidth = haloWidth;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = outlineWidth;
+      ctx.stroke();
+      ctx.strokeStyle = SOURCE_HIGHLIGHT;
+      ctx.lineWidth = coreWidth;
+      ctx.stroke();
+
+      const baseX = tipX - ux * arrowSize;
+      const baseY = tipY - uy * arrowSize;
+      const perpX = -uy;
+      const perpY = ux;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(baseX + perpX * arrowSize * 0.62, baseY + perpY * arrowSize * 0.62);
+      ctx.lineTo(baseX - perpX * arrowSize * 0.62, baseY - perpY * arrowSize * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = light;
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = arrowOutline;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(startX, startY, startDot, 0, TAU);
+      ctx.fillStyle = SOURCE_HIGHLIGHT;
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = arrowOutline;
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
 
     ctx.save();
     ctx.lineCap = 'round';
@@ -1334,7 +1484,15 @@ function drawDragLines(ctx, state, view, planetsById, orbitLayout, transform) {
   }
 }
 
-function drawSelectionHighlights(ctx, state, view, planetsById, transform) {
+function drawSelectionHighlights(
+  ctx,
+  state,
+  view,
+  planetsById,
+  transform,
+  touch,
+  labelScale,
+) {
   const sourceIds = new Set(Array.isArray(view.sources) ? view.sources : []);
   const targetPlanet =
     view.target !== null &&
@@ -1347,19 +1505,48 @@ function drawSelectionHighlights(ctx, state, view, planetsById, transform) {
     const center = worldToCanvas(state, targetPlanet.x, targetPlanet.y);
     const radius = targetPlanet.radius * transform.scale;
     ctx.save();
-    ctx.strokeStyle = TARGET_HIGHLIGHT;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.arc(center.x, center.y, radius + 13.2, 0, TAU);
-    ctx.globalAlpha = 0.9;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.arc(center.x, center.y, radius + 10.1, 0, TAU);
-    ctx.globalAlpha = 0.82;
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
+    if (touch) {
+      const outerRadius = radius + 18 + 20 * labelScale;
+      const innerRadius = radius + 12 + 14 * labelScale;
+      const outerWidth = 4 + 1.5 * labelScale;
+      const innerWidth = 3 + 1.2 * labelScale;
+
+      ctx.strokeStyle = OUTLINE;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, outerRadius, 0, TAU);
+      ctx.lineWidth = outerWidth + 4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, innerRadius, 0, TAU);
+      ctx.lineWidth = innerWidth + 4;
+      ctx.stroke();
+
+      ctx.strokeStyle = TARGET_HIGHLIGHT;
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, outerRadius, 0, TAU);
+      ctx.lineWidth = outerWidth;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, innerRadius, 0, TAU);
+      ctx.lineWidth = innerWidth;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = TARGET_HIGHLIGHT;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius + 13.2, 0, TAU);
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius + 10.1, 0, TAU);
+      ctx.globalAlpha = 0.82;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1369,6 +1556,45 @@ function drawSelectionHighlights(ctx, state, view, planetsById, transform) {
     const center = worldToCanvas(state, planet.x, planet.y);
     const radius = planet.radius * transform.scale;
     const owner = planet.owner === 0 || planet.owner === 1 ? planet.owner : null;
+
+    if (touch) {
+      const ringRadius = radius + 16 + 12 * labelScale;
+      const haloWidth = 10 + 4 * labelScale;
+      const ringWidth = 4 + 1.5 * labelScale;
+      const dotRadius = 4 + 1.5 * labelScale;
+      const dotOutline = 2 + 0.6 * labelScale;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, ringRadius, 0, TAU);
+      ctx.strokeStyle = ownerLight(owner);
+      ctx.globalAlpha = 0.36;
+      ctx.lineWidth = haloWidth;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = ringWidth + 4;
+      ctx.stroke();
+      ctx.strokeStyle = SOURCE_HIGHLIGHT;
+      ctx.lineWidth = ringWidth;
+      ctx.stroke();
+
+      for (let i = 0; i < 4; i += 1) {
+        const angle = -Math.PI / 2 + i * (TAU / 4);
+        const x = center.x + Math.cos(angle) * ringRadius;
+        const y = center.y + Math.sin(angle) * ringRadius;
+        ctx.beginPath();
+        ctx.arc(x, y, dotRadius, 0, TAU);
+        ctx.fillStyle = SOURCE_HIGHLIGHT;
+        ctx.fill();
+        ctx.strokeStyle = OUTLINE;
+        ctx.lineWidth = dotOutline;
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
     const ringRadius = radius + 10.4;
 
     ctx.save();

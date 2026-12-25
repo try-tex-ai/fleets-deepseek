@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { createMatch, step, winner } from '../game/rules/world.js';
@@ -14,13 +15,44 @@ import {
 } from '../game/render.js';
 import {
   SIDE_COLORS,
+  SIDE_COLORS_LIGHT,
   SIDE_NAMES,
   SIDE_SHAPES,
   NEUTRAL,
   BACKGROUND,
   BADGE_FILL,
   SHIP_PLATE_FILL,
+  OUTLINE,
+  SOURCE_HIGHLIGHT,
+  TARGET_HIGHLIGHT,
+  FONT_BADGE,
+  FONT_BADGE_SMALL,
 } from '../game/theme.js';
+
+const PHONE_CSS_WIDTH = 568;
+const PHONE_LABEL_SCALE = VIEW_WIDTH / PHONE_CSS_WIDTH;
+const PHONE_CSS_SCALE = PHONE_CSS_WIDTH / VIEW_WIDTH;
+const FINGER_RADIUS_CSS = 24;
+
+const DEFAULT_SCENE_FINGERPRINTS = [
+  {
+    name: 'opening',
+    ticks: 0,
+    hash: '9428c314548d2ba3e997e071ebcc8a62e41e1624b1e5f7bee5fc4b9bb1e100c6',
+  },
+  {
+    name: 'battle',
+    ticks: 4627,
+    hash: 'b420d4f43cc7443b6ac89cafc918001fc77f237d5efed9b7ad6f71a48c11a0eb',
+  },
+  {
+    name: 'capture',
+    ticks: 4542,
+    hash: '38b757d83671493789a2b0cdaf91898e599dfce42634e7244eead054d5e9109e',
+  },
+];
+const DEFAULT_MOUSE_DRAG_FINGERPRINT =
+  '5bf29ac2ed912372b9105077f49f1371d4455b7eaba3b78a41c2ccabaed1eb4b';
 
 class FakeContext2D {
   constructor() {
@@ -347,6 +379,80 @@ function assertCountLabelsClear(ctx, where) {
   }
 }
 
+function callFingerprint(ctx) {
+  return createHash('sha256').update(ctx.calls.join('\n')).digest('hex');
+}
+
+function replayScene(ticks) {
+  const state = createMatch({ seed: 1 });
+  for (let i = 0; i < ticks; i += 1) step(state, autoOrders(state));
+  return state;
+}
+
+function makeOrbitCaseState() {
+  const state = createMatch({ seed: 1 });
+  for (let i = 0; i < 3600; i += 1) step(state, []);
+  step(state, [{ from: 0, to: 5 }]);
+  while (state.tick < 3924) step(state, []);
+  return state;
+}
+
+function makeDragFeedbackState() {
+  const state = createMatch({ seed: 77 });
+  state.tick = 40;
+  state.planets[4].owner = 0;
+  state.planets[4].defense = state.planets[4].maxDefense * 0.7;
+  state.events = [
+    { type: 'launch', planet: 0, owner: 0, count: 6, kind: 'basic', tick: 33 },
+    { type: 'death', x: 500, y: 300, owner: 1, count: 4, tick: 30 },
+    { type: 'capture', planet: 4, previousOwner: null, newOwner: 0, tick: 20 },
+  ];
+  state.fleets.push({
+    id: state.nextFleetId++,
+    owner: 1,
+    kind: 'basic',
+    count: 18,
+    x: 700,
+    y: 330,
+    planet: null,
+    target: 4,
+    angle: 2.6,
+    pendingDamage: 0,
+  });
+  return state;
+}
+
+function drawFontSizes(ctx) {
+  const sizes = [];
+  for (let i = 0; i < ctx.calls.length; i += 1) {
+    const call = ctx.calls[i];
+    if (!call.startsWith('set font(')) continue;
+    if (!ctx.calls[i + 1] || !ctx.calls[i + 1].startsWith('set textAlign(')) {
+      continue;
+    }
+    const match = /(\d+(?:\.\d+)?)px/.exec(call);
+    if (match) sizes.push(Number(match[1]));
+  }
+  return sizes;
+}
+
+function boardScale(state) {
+  return worldToCanvas(state, 1, 0).x - worldToCanvas(state, 0, 0).x;
+}
+
+function hitRadiusAlongRay(state, planet, options) {
+  const center = worldToCanvas(state, planet.x, planet.y);
+  let low = 0;
+  let high = 200;
+  for (let i = 0; i < 48; i += 1) {
+    const mid = (low + high) / 2;
+    const hit = planetAt(state, center.x + mid, center.y, options);
+    if (hit === planet.id) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
 test('theme names both sides and separates ownership by colour and shape', () => {
   assert.deepEqual(SIDE_NAMES, ['You', 'Rival']);
   assert.equal(SIDE_SHAPES.length, 2);
@@ -408,27 +514,7 @@ test('planetAt finds each planet at its position and misses empty space', () => 
 });
 
 test('draw is deterministic, does not mutate state, and supports drag feedback', () => {
-  const state = createMatch({ seed: 77 });
-  state.tick = 40;
-  state.planets[4].owner = 0;
-  state.planets[4].defense = state.planets[4].maxDefense * 0.7;
-  state.events = [
-    { type: 'launch', planet: 0, owner: 0, count: 6, kind: 'basic', tick: 33 },
-    { type: 'death', x: 500, y: 300, owner: 1, count: 4, tick: 30 },
-    { type: 'capture', planet: 4, previousOwner: null, newOwner: 0, tick: 20 },
-  ];
-  state.fleets.push({
-    id: state.nextFleetId++,
-    owner: 1,
-    kind: 'basic',
-    count: 18,
-    x: 700,
-    y: 330,
-    planet: null,
-    target: 4,
-    angle: 2.6,
-    pendingDamage: 0,
-  });
+  const state = makeDragFeedbackState();
 
   const before = JSON.stringify(state);
   const first = new FakeContext2D();
@@ -439,6 +525,331 @@ test('draw is deterministic, does not mutate state, and supports drag feedback',
   draw(second, state, { sources: [0, 1], pointer: { x: 640, y: 360 }, target: 4 });
   assert.deepEqual(second.calls, first.calls, 'the same state draws the same calls');
   assert.ok(first.calls.some((call) => call.startsWith('fillText(')));
+});
+
+test('default scenes and mouse drag emit exactly the round-1 drawing calls', () => {
+  for (const scene of DEFAULT_SCENE_FINGERPRINTS) {
+    const state = replayScene(scene.ticks);
+    const plain = new FakeContext2D();
+    draw(plain, state);
+    assert.equal(
+      callFingerprint(plain),
+      scene.hash,
+      `${scene.name} (seed 1, tick ${scene.ticks}) default drawing calls changed`,
+    );
+
+    const explicit = new FakeContext2D();
+    draw(explicit, state, {
+      sources: [],
+      pointer: null,
+      target: null,
+      touch: false,
+      labelScale: 1,
+    });
+    assert.deepEqual(
+      explicit.calls,
+      plain.calls,
+      `${scene.name}: an explicit default view must match the default draw`,
+    );
+  }
+
+  const dragState = makeDragFeedbackState();
+  const dragView = { sources: [0, 1], pointer: { x: 640, y: 360 }, target: 4 };
+  const mouse = new FakeContext2D();
+  draw(mouse, dragState, dragView);
+  assert.equal(
+    callFingerprint(mouse),
+    DEFAULT_MOUSE_DRAG_FINGERPRINT,
+    'mouse drag feedback drawing calls changed',
+  );
+
+  const explicitMouse = new FakeContext2D();
+  draw(explicitMouse, dragState, { ...dragView, touch: false, labelScale: 1 });
+  assert.deepEqual(
+    explicitMouse.calls,
+    mouse.calls,
+    'touch:false and labelScale:1 must draw exactly like a mouse drag',
+  );
+});
+
+test('touch hit targets are thumb-sized, non-overlapping and leave mouse hits unchanged', () => {
+  const state = createMatch({ seed: 1 });
+  const scale = boardScale(state);
+  const targets = state.planets.map((planet) => {
+    const center = worldToCanvas(state, planet.x, planet.y);
+    const bodyRadius = planet.radius * scale;
+    const mouseRadius = hitRadiusAlongRay(state, planet, {});
+    const touchRadius = hitRadiusAlongRay(state, planet, { touch: true });
+    const explicitFalse = hitRadiusAlongRay(state, planet, { touch: false });
+
+    assert.ok(
+      Math.abs(mouseRadius - Math.max(52, bodyRadius + 40)) < 0.02,
+      `planet ${planet.id}: the mouse hit radius must stay exactly as before`,
+    );
+    assert.ok(
+      Math.abs(explicitFalse - mouseRadius) < 0.02,
+      `planet ${planet.id}: touch:false must use the mouse hit radius`,
+    );
+    assert.ok(
+      touchRadius >= 64 - 0.02,
+      `planet ${planet.id}: touch hit radius ${touchRadius.toFixed(2)} is below 64 logical px`,
+    );
+    assert.ok(
+      touchRadius >= bodyRadius + 52 - 0.02,
+      `planet ${planet.id}: touch hit radius does not pad 52 logical px around the planet`,
+    );
+    assert.ok(touchRadius > mouseRadius, `planet ${planet.id}: touch must be easier to hit`);
+    assert.ok(
+      touchRadius * PHONE_CSS_SCALE >= 24,
+      `planet ${planet.id}: touch radius is ${(touchRadius * PHONE_CSS_SCALE).toFixed(1)} CSS px, need 24`,
+    );
+
+    const probe = (mouseRadius + touchRadius) / 2;
+    assert.equal(
+      planetAt(state, center.x + probe, center.y),
+      null,
+      `planet ${planet.id}: the touch-only ring is outside the mouse target`,
+    );
+    assert.equal(
+      planetAt(state, center.x + probe, center.y, { touch: true }),
+      planet.id,
+      `planet ${planet.id}: the touch-only ring is inside the touch target`,
+    );
+
+    return { id: planet.id, center, touchRadius };
+  });
+
+  for (let i = 0; i < targets.length; i += 1) {
+    for (let j = i + 1; j < targets.length; j += 1) {
+      const distance = Math.hypot(
+        targets[i].center.x - targets[j].center.x,
+        targets[i].center.y - targets[j].center.y,
+      );
+      assert.ok(
+        distance >= targets[i].touchRadius + targets[j].touchRadius - 0.02,
+        `touch hit circles for planets ${targets[i].id} and ${targets[j].id} overlap at seed 1 start`,
+      );
+    }
+  }
+});
+
+test('labelScale keeps planet and fleet counts readable and scales their pills', () => {
+  assert.match(FONT_BADGE, / 13px /);
+  assert.match(FONT_BADGE_SMALL, / 11px /);
+
+  const state = makeDragFeedbackState();
+  const desktopCtx = new FakeContext2D();
+  draw(desktopCtx, state);
+  const desktopSizes = drawFontSizes(desktopCtx);
+  assert.ok(desktopSizes.includes(13), 'planet count text is 13 logical px at labelScale 1');
+  assert.ok(desktopSizes.includes(11), 'fleet badge text is 11 logical px at labelScale 1');
+
+  const phoneCtx = new FakeContext2D();
+  draw(phoneCtx, state, { labelScale: PHONE_LABEL_SCALE });
+  const cssSizes = drawFontSizes(phoneCtx).map((size) => size * PHONE_CSS_SCALE);
+  assert.ok(
+    cssSizes.some((size) => Math.abs(size - 13) < 0.01),
+    `planet count text is ${cssSizes.map((s) => s.toFixed(2)).join(', ')} CSS px, want 13`,
+  );
+  assert.ok(
+    cssSizes.some((size) => Math.abs(size - 11) < 0.01),
+    `fleet badge text is ${cssSizes.map((s) => s.toFixed(2)).join(', ')} CSS px, want 11`,
+  );
+
+  const collectPills = (view) => {
+    const ctx = new GeometryContext2D();
+    draw(ctx, state, view);
+    return ctx.shapes.filter(
+      (shape) => shape.kind === 'fill' && shape.style === BADGE_FILL,
+    );
+  };
+  const base = collectPills({});
+  assert.ok(base.length >= 10, 'planet pills and the fleet badge are drawn');
+  for (const scale of [1, 2, 2.5]) {
+    const scaled = collectPills({ labelScale: scale });
+    assert.equal(scaled.length, base.length);
+    for (let i = 0; i < base.length; i += 1) {
+      const widthRatio =
+        (scaled[i].maxX - scaled[i].minX) / (base[i].maxX - base[i].minX);
+      const heightRatio =
+        (scaled[i].maxY - scaled[i].minY) / (base[i].maxY - base[i].minY);
+      assert.ok(
+        Math.abs(widthRatio - scale) < 1e-6,
+        `label ${i} width ratio ${widthRatio} does not match labelScale ${scale}`,
+      );
+      assert.ok(
+        Math.abs(heightRatio - scale) < 1e-6,
+        `label ${i} height ratio ${heightRatio} does not match labelScale ${scale}`,
+      );
+    }
+  }
+
+  const defaultCalls = new FakeContext2D();
+  draw(defaultCalls, state);
+  for (const bad of [undefined, null, 0, -3, 0.25, NaN, 'wide']) {
+    const ctx = new FakeContext2D();
+    draw(ctx, state, { labelScale: bad });
+    assert.deepEqual(
+      ctx.calls,
+      defaultCalls.calls,
+      `labelScale ${String(bad)} must fall back to 1`,
+    );
+  }
+
+  const capped = new FakeContext2D();
+  draw(capped, state, { labelScale: 2.5 });
+  for (const huge of [3, 10, 1000]) {
+    const ctx = new FakeContext2D();
+    draw(ctx, state, { labelScale: huge });
+    assert.deepEqual(
+      ctx.calls,
+      capped.calls,
+      `labelScale ${huge} must clamp to 2.5`,
+    );
+  }
+});
+
+test('touch drag rings and lines are larger than mouse ones and clear a finger', () => {
+  const state = makeDragFeedbackState();
+  const dragView = { sources: [0, 1], pointer: { x: 640, y: 360 }, target: 4 };
+  const mouseCtx = new GeometryContext2D();
+  draw(mouseCtx, state, dragView);
+  const touchView = { ...dragView, touch: true, labelScale: PHONE_LABEL_SCALE };
+  const touchCtx = new GeometryContext2D();
+  const before = JSON.stringify(state);
+  draw(touchCtx, state, touchView);
+  assert.equal(JSON.stringify(state), before, 'touch drawing must not mutate the state');
+
+  const touchAgain = new GeometryContext2D();
+  draw(touchAgain, state, touchView);
+  assert.deepEqual(
+    touchAgain.calls,
+    touchCtx.calls,
+    'the same touch state and view draw the same calls',
+  );
+  assert.notDeepEqual(
+    touchCtx.calls,
+    mouseCtx.calls,
+    'touch drag feedback must differ from mouse drag feedback',
+  );
+
+  const scale = boardScale(state);
+  const targetPlanet = state.planets[4];
+  const targetCenter = worldToCanvas(state, targetPlanet.x, targetPlanet.y);
+  const targetRadius = targetPlanet.radius * scale;
+
+  const targetRings = (ctx) =>
+    ctx.shapes.filter(
+      (shape) => shape.kind === 'stroke' && shape.style === TARGET_HIGHLIGHT,
+    );
+  const mouseTarget = targetRings(mouseCtx);
+  const touchTarget = targetRings(touchCtx);
+  assert.equal(mouseTarget.length, 2, 'the mouse target has two rings');
+  assert.equal(touchTarget.length, 2, 'the touch target has a double ring');
+
+  const ringExtent = (shape, center) =>
+    Math.max(
+      shape.maxX - center.x,
+      center.x - shape.minX,
+      shape.maxY - center.y,
+      center.y - shape.minY,
+    );
+  const mouseOuter = Math.max(
+    ...mouseTarget.map((shape) => ringExtent(shape, targetCenter)),
+  );
+  const touchOuter = Math.max(
+    ...touchTarget.map((shape) => ringExtent(shape, targetCenter)),
+  );
+  assert.ok(touchOuter > mouseOuter, 'the touch target ring is larger than the mouse ring');
+  assert.ok(
+    touchOuter >= targetRadius + 18 + 20 * PHONE_LABEL_SCALE - 0.02,
+    `touch target outer radius ${touchOuter.toFixed(1)} is below radius + 18 + 20*labelScale`,
+  );
+  assert.ok(
+    touchOuter * PHONE_CSS_SCALE >= FINGER_RADIUS_CSS,
+    `touch target radius ${(touchOuter * PHONE_CSS_SCALE).toFixed(1)} CSS px does not clear a finger`,
+  );
+  assert.ok(
+    Math.max(...touchTarget.map((shape) => shape.lineWidth)) >
+      Math.max(...mouseTarget.map((shape) => shape.lineWidth)),
+    'the touch target ring is thicker than the mouse ring',
+  );
+
+  for (const sourceId of dragView.sources) {
+    const planet = state.planets[sourceId];
+    const center = worldToCanvas(state, planet.x, planet.y);
+    const sourceRings = (ctx) =>
+      ctx.shapes.filter(
+        (shape) =>
+          shape.kind === 'stroke' &&
+          shape.style === SOURCE_HIGHLIGHT &&
+          Math.hypot(shape.cx - center.x, shape.cy - center.y) < 1,
+      );
+    const mouseRings = sourceRings(mouseCtx);
+    const touchRings = sourceRings(touchCtx);
+    assert.ok(mouseRings.length >= 1, `source ${sourceId} draws a mouse ring`);
+    assert.ok(touchRings.length >= 1, `source ${sourceId} draws a touch ring`);
+    const mouseRadius = (mouseRings[0].maxX - mouseRings[0].minX) / 2;
+    const touchRadius = (touchRings[0].maxX - touchRings[0].minX) / 2;
+    assert.ok(
+      touchRadius > mouseRadius,
+      `source ${sourceId}: touch ring ${touchRadius.toFixed(1)} is not larger than mouse ring ${mouseRadius.toFixed(1)}`,
+    );
+    assert.ok(
+      touchRadius > planet.radius * scale + 10.4,
+      `source ${sourceId}: touch ring must beat the old radius+10.4 ring`,
+    );
+    assert.ok(
+      touchRings[0].lineWidth > mouseRings[0].lineWidth,
+      `source ${sourceId}: touch ring is not thicker than the mouse ring`,
+    );
+    assert.ok(
+      touchRadius * PHONE_CSS_SCALE >= FINGER_RADIUS_CSS,
+      `source ${sourceId}: touch ring ${(touchRadius * PHONE_CSS_SCALE).toFixed(1)} CSS px does not clear a finger`,
+    );
+  }
+
+  const widestStroke = (ctx, style) =>
+    Math.max(
+      0,
+      ...ctx.shapes
+        .filter((shape) => shape.kind === 'stroke' && shape.style === style)
+        .map((shape) => shape.lineWidth),
+    );
+  assert.ok(
+    widestStroke(touchCtx, SIDE_COLORS[0]) > widestStroke(mouseCtx, SIDE_COLORS[0]),
+    'the touch drag halo line is thicker than the mouse line',
+  );
+  assert.ok(
+    widestStroke(touchCtx, OUTLINE) > widestStroke(mouseCtx, OUTLINE),
+    'the touch drag dark outline is thicker than the mouse line',
+  );
+  assert.ok(
+    widestStroke(touchCtx, SOURCE_HIGHLIGHT) > 3,
+    'the touch drag has a bright core line',
+  );
+  assert.ok(
+    widestStroke(mouseCtx, SIDE_COLORS_LIGHT[0]) >= 3,
+    'the mouse drag core line is still drawn',
+  );
+
+  const arrowheadSize = (ctx) => {
+    const fills = ctx.shapes.filter((shape) => {
+      if (shape.kind !== 'fill' || shape.style !== SIDE_COLORS_LIGHT[0]) return false;
+      const distance = Math.hypot(shape.cx - targetCenter.x, shape.cy - targetCenter.y);
+      return distance > targetRadius + 5 && distance < targetRadius + 200;
+    });
+    return Math.max(
+      0,
+      ...fills.map((shape) =>
+        Math.hypot(shape.maxX - shape.minX, shape.maxY - shape.minY),
+      ),
+    );
+  };
+  assert.ok(
+    arrowheadSize(touchCtx) > arrowheadSize(mouseCtx),
+    'the touch arrowhead is larger than the mouse arrowhead',
+  );
 });
 
 test('large orbiting and in-flight fleets cap glyphs but badge the real count', () => {
@@ -537,10 +948,11 @@ test('a capped attacker badge stays clear of every outer orbital glyph', () => {
   }
 });
 
-test('count labels stay collision-free during rival-vs-rival matches', () => {
+test('count labels stay collision-free at desktop and phone labelScale', () => {
   const requiredTicks = [150, 1994, 2376];
   const required = new Set(requiredTicks);
   const reachedBySeed = new Map();
+  const scales = [1, PHONE_LABEL_SCALE];
 
   for (const seed of [1, 2, 3]) {
     const state = createMatch({ seed });
@@ -550,9 +962,14 @@ test('count labels stay collision-free during rival-vs-rival matches', () => {
       step(state, autoOrders(state));
       const tick = state.tick;
       if (tick % 50 === 0 || required.has(tick) || winner(state)) {
-        const ctx = new GeometryContext2D();
-        draw(ctx, state);
-        assertCountLabelsClear(ctx, `seed ${seed}, tick ${tick}`);
+        for (const labelScale of scales) {
+          const ctx = new GeometryContext2D();
+          draw(ctx, state, { labelScale });
+          assertCountLabelsClear(
+            ctx,
+            `seed ${seed}, tick ${tick}, labelScale ${labelScale.toFixed(3)}`,
+          );
+        }
         reached.add(tick);
       }
     }
@@ -567,13 +984,27 @@ test('count labels stay collision-free during rival-vs-rival matches', () => {
     );
   }
 
-  const orbitState = createMatch({ seed: 1 });
-  for (let i = 0; i < 3600; i += 1) step(orbitState, []);
-  step(orbitState, [{ from: 0, to: 5 }]);
-  while (orbitState.tick < 3924) step(orbitState, []);
-  const orbitCtx = new GeometryContext2D();
-  draw(orbitCtx, orbitState);
-  assertCountLabelsClear(orbitCtx, 'the 32-ship orbit case');
+  const orbitState = makeOrbitCaseState();
+  for (const labelScale of scales) {
+    const orbitCtx = new GeometryContext2D();
+    draw(orbitCtx, orbitState, { labelScale });
+    assertCountLabelsClear(
+      orbitCtx,
+      `the 32-ship orbit case, labelScale ${labelScale.toFixed(3)}`,
+    );
+  }
+
+  for (const scene of DEFAULT_SCENE_FINGERPRINTS) {
+    const state = replayScene(scene.ticks);
+    for (const labelScale of scales) {
+      const ctx = new GeometryContext2D();
+      draw(ctx, state, { labelScale });
+      assertCountLabelsClear(
+        ctx,
+        `${scene.name} (seed 1, tick ${scene.ticks}), labelScale ${labelScale.toFixed(3)}`,
+      );
+    }
+  }
 });
 
 test('renderer and theme use no wall clock, unseeded randomness or browser globals', () => {
