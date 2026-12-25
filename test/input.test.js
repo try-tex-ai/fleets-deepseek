@@ -658,3 +658,116 @@ test('scene mode and window.fleets keep working', () => {
   assert.equal(demo.page.tick, 1);
   assert.equal(demo.window.fleets.tick, 1);
 });
+
+function forceCaptureWin(h) {
+  const state = h.page.state;
+  const target = state.planets.find((planet) => planet.id === 6);
+  for (const planet of state.planets) {
+    if (planet.owner === 1 && planet.id !== target.id) planet.owner = null;
+  }
+  for (const fleet of state.fleets) {
+    if (fleet.owner === 1) fleet.count = 0;
+  }
+  target.owner = 1;
+  target.ships = 0;
+  target.defense = 0;
+  state.fleets.push({
+    id: state.nextFleetId++,
+    owner: 0,
+    kind: 'basic',
+    count: 10,
+    x: target.x,
+    y: target.y + target.radius + 9,
+    planet: target.id,
+    target: null,
+    angle: 0,
+    pendingDamage: 0,
+  });
+}
+
+test('a winning capture holds the end overlay while flight steps, then a tap ends it', () => {
+  const h = createHarness();
+  h.click('play');
+  forceCaptureWin(h);
+  h.advanceTicks(1);
+
+  assert.equal(h.page.loopMode, 'ending');
+  assert.equal(h.elements['end-overlay'].hidden, true);
+  assert.equal(h.page.tick, 1);
+  const visualAtWin = h.page.flight.tick;
+
+  h.advanceTicks(5);
+  assert.ok(h.page.flight.tick > visualAtWin, 'flight must keep stepping while the end is held');
+  assert.equal(h.page.tick, 1, 'the rules stay stopped at the winning tick');
+  assert.equal(h.elements['end-overlay'].hidden, true, 'the overlay waits for the falling planet');
+
+  h.pointer(h.window, 'pointerdown', h.point(0), {
+    pointerId: 7,
+    pointerType: 'touch',
+    isPrimary: true,
+    button: 0,
+  });
+  assert.equal(h.page.loopMode, null);
+  assert.equal(h.elements['end-overlay'].hidden, false);
+  assert.equal(h.elements['end-title'].textContent, 'You won');
+});
+
+test('the capture-win end hold ends after about four seconds without a tap', () => {
+  const h = createHarness();
+  h.click('play');
+  forceCaptureWin(h);
+  h.advanceTicks(1);
+  const visualAtWin = h.page.flight.tick;
+  assert.equal(h.page.loopMode, 'ending');
+
+  h.advanceTicks(250);
+  assert.equal(h.page.loopMode, null);
+  assert.ok(
+    h.page.flight.tick >= visualAtWin + 240,
+    `expected about 240 visual steps, saw ${h.page.flight.tick - visualAtWin}`,
+  );
+  assert.equal(h.elements['end-overlay'].hidden, false);
+  assert.equal(h.elements['end-title'].textContent, 'You won');
+});
+
+test('scene look maps a region and advance is deterministic whether batched or single-stepped', () => {
+  const batched = createHarness({ search: '?scene=battle&seed=1&step=1' });
+  const single = createHarness({ search: '?scene=battle&seed=1&step=1' });
+  assert.equal(typeof batched.window.fleets.look, 'function');
+  assert.deepEqual(batched.window.fleets.look(480, 90, 320), {
+    x: 480,
+    y: 90,
+    width: 320,
+  });
+
+  batched.window.fleets.advance(360);
+  for (let i = 0; i < 360; i += 1) single.window.fleets.advance(1);
+
+  assert.deepEqual(batched.page.view.look, { x: 480, y: 90, width: 320 });
+  assert.equal(single.page.view.look, undefined);
+  assert.equal(JSON.stringify(batched.page.flight.bodies), JSON.stringify(single.page.flight.bodies));
+  assert.equal(JSON.stringify(batched.page.flight.shots), JSON.stringify(single.page.flight.shots));
+  assert.equal(JSON.stringify(batched.page.flight.events), JSON.stringify(single.page.flight.events));
+  assert.equal(batched.window.fleets.tick, 360);
+  assert.equal(batched.window.fleets.visualTick, batched.page.flight.tick);
+
+  assert.deepEqual(batched.window.fleets.look(0, 0, 0), null);
+  batched.window.fleets.advance(0);
+  assert.equal(batched.page.view.look, undefined);
+});
+
+test('window.fleets.advance keeps stepping flight after the match is won', () => {
+  const h = createHarness({ search: '?scene=opening&seed=1&step=1' });
+  for (const planet of h.page.state.planets) {
+    if (planet.owner === 1) planet.owner = null;
+  }
+  for (const fleet of h.page.state.fleets) {
+    if (fleet.owner === 1) fleet.count = 0;
+  }
+  const before = JSON.stringify(h.page.flight.bodies);
+  const returned = h.window.fleets.advance(20);
+  assert.equal(returned, 0, 'the rules stay stopped at the winning tick');
+  assert.equal(h.window.fleets.tick, 0);
+  assert.equal(h.page.flight.tick, 20, 'flight keeps its own visual steps');
+  assert.notEqual(JSON.stringify(h.page.flight.bodies), before);
+});

@@ -47,6 +47,7 @@
  */
 
 import { getShipKind } from './ships/index.js';
+import { ORBIT_RINGS, ringRadius } from './draw/flight.js';
 import {
   BACKGROUND,
   BACKGROUND_GLOW,
@@ -55,6 +56,7 @@ import {
   SIDE_COLORS_LIGHT,
   SIDE_COLORS_DARK,
   SIDE_SHAPES,
+  PLANET_DRAW_SCALE,
   NEUTRAL,
   NEUTRAL_DARK,
   TEXT,
@@ -113,6 +115,12 @@ const ORBIT_BADGE_ANGLES = [
 const CAPTURE_TICKS = 45;
 const DEATH_TICKS = 36;
 const LAUNCH_TICKS = 20;
+const BODY_SHIP_SCALE = 1.45;
+const FLIGHT_CAPTURE_TICKS = 180;
+const FLIGHT_LAUNCH_TICKS = 30;
+const FLIGHT_BUILD_TICKS = 28;
+const FLIGHT_DEATH_TICKS = 48;
+const FLIGHT_SHOT_TICKS = 12;
 
 function boardTransform(state) {
   const rawBoard = state && state.board ? state.board : null;
@@ -184,9 +192,40 @@ export function planetAt(state, canvasX, canvasY, options = {}) {
 export function draw(ctx, state, view = {}) {
   if (!ctx || !state || !Array.isArray(state.planets)) return;
   const safeView = view && typeof view === 'object' ? view : {};
+  const look = sanitizeLook(safeView.look);
+  if (look) {
+    const scale = VIEW_WIDTH / look.width;
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.translate(-look.x, -look.y);
+  }
+  try {
+    drawBoard(ctx, state, safeView);
+  } finally {
+    if (look) ctx.restore();
+  }
+}
+
+function sanitizeLook(value) {
+  if (!value || typeof value !== 'object') return null;
+  const x = Number(value.x);
+  const y = Number(value.y);
+  const width = Number(value.width);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || width <= 0) {
+    return null;
+  }
+  return { x, y, width };
+}
+
+function drawBoard(ctx, state, safeView) {
   const touch = safeView.touch === true;
   const labelScale = sanitizeLabelScale(safeView.labelScale);
   const transform = boardTransform(state);
+
+  if (Array.isArray(safeView.bodies)) {
+    drawBodies(ctx, state, safeView, touch, labelScale, transform);
+    return;
+  }
 
   const planetsById = new Map();
   const fleetsByPlanet = new Map();
@@ -1620,4 +1659,637 @@ function drawSelectionHighlights(
     }
     ctx.restore();
   }
+}
+
+function isOrbitingBody(body) {
+  const state = body.state === 'fighting' ? body.baseState : body.state;
+  return (
+    body.orbitPlanet !== null &&
+    (state === 'orbit' ||
+      state === 'build' ||
+      state === 'arriving' ||
+      (state === 'leaving' && body.delay > 0))
+  );
+}
+
+function drawBodies(ctx, state, view, touch, labelScale, transform) {
+  const visualPlanets = new Map();
+  const planetsInfo = new Map();
+  const bodyOrbitLayout = new Map();
+  for (const planet of state.planets) {
+    const center = worldToCanvas(state, planet.x, planet.y);
+    const radius = planet.radius * PLANET_DRAW_SCALE * transform.scale;
+    let extent = radius;
+    for (let i = 0; i < ORBIT_RINGS.length; i += 1) {
+      extent = Math.max(extent, ringRadius(planet, i) * transform.scale + 6);
+    }
+    planetsInfo.set(planet.id, { planet, center, radius, extent });
+    visualPlanets.set(planet.id, {
+      ...planet,
+      radius: planet.radius * PLANET_DRAW_SCALE,
+    });
+    bodyOrbitLayout.set(planet.id, { lanes: [], extent });
+  }
+  const visualTick = Number.isFinite(Number(view.visualTick))
+    ? Number(view.visualTick)
+    : state.tick;
+  const living = [];
+  const wrecks = [];
+  const byId = new Map();
+  const orbitPlanets = new Set();
+  const fleetClusters = new Map();
+  for (const body of view.bodies) {
+    if (!body) continue;
+    if (body.state === 'wreck') {
+      wrecks.push(body);
+      continue;
+    }
+    if (!(body.weight > 0)) continue;
+    living.push(body);
+    byId.set(body.id, body);
+    if (isOrbitingBody(body) && planetsInfo.has(body.orbitPlanet)) {
+      orbitPlanets.add(body.orbitPlanet);
+    }
+    if (body.planet === null && body.target !== null) {
+      if (!fleetClusters.has(body.fleetId)) {
+        fleetClusters.set(body.fleetId, { x: 0, y: 0, count: 0, bodies: [] });
+      }
+      const cluster = fleetClusters.get(body.fleetId);
+      cluster.x += body.x;
+      cluster.y += body.y;
+      cluster.count += 1;
+      cluster.bodies.push(body);
+    }
+  }
+  for (const [fleetId, cluster] of Array.from(fleetClusters.entries())) {
+    const cx = cluster.x / Math.max(1, cluster.count);
+    const cy = cluster.y / Math.max(1, cluster.count);
+    let radius = 0;
+    for (const body of cluster.bodies) {
+      radius = Math.max(radius, Math.hypot(body.x - cx, body.y - cy));
+    }
+    fleetClusters.set(fleetId, { x: cx, y: cy, radius, count: cluster.count });
+  }
+
+  const labelLayout = placeBodyCountLabels(
+    ctx,
+    state,
+    planetsInfo,
+    fleetClusters,
+    transform,
+    labelScale,
+  );
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  drawBackground(ctx, state);
+
+  const behind = living
+    .filter(
+      (body) =>
+        isOrbitingBody(body) &&
+        planetsInfo.has(body.orbitPlanet) &&
+        body.z < 0,
+    )
+    .sort((a, b) => a.z - b.z || a.id - b.id);
+  for (const body of behind) {
+    drawBodyGlyph(ctx, body, state, transform, visualTick);
+  }
+
+  for (const planet of state.planets) {
+    const info = planetsInfo.get(planet.id);
+    if (orbitPlanets.has(planet.id)) {
+      drawFlightOrbitTracks(ctx, planet, info);
+    }
+    drawPlanetBody(ctx, planet, info.center.x, info.center.y, info.radius);
+    drawPlanetDefense(ctx, planet, info.center.x, info.center.y, info.radius);
+  }
+
+  for (const body of wrecks) {
+    drawWreck(ctx, body, state, transform);
+  }
+
+  const front = living
+    .filter(
+      (body) =>
+        !(
+          isOrbitingBody(body) &&
+          planetsInfo.has(body.orbitPlanet) &&
+          body.z < 0
+        ),
+    )
+    .sort((a, b) => {
+      const za = isOrbitingBody(a) ? a.z : 0;
+      const zb = isOrbitingBody(b) ? b.z : 0;
+      return za - zb || a.id - b.id;
+    });
+  for (const body of front) {
+    drawBodyGlyph(ctx, body, state, transform, visualTick);
+  }
+
+  drawFlightEffects(ctx, state, view, planetsInfo, transform, visualTick);
+  drawFlightShots(ctx, state, view, byId, transform, visualTick);
+
+  for (const planet of state.planets) {
+    const label = labelLayout.planets.get(planet.id);
+    if (!label) continue;
+    drawPill(ctx, label.text, label.x, label.y, {
+      font: label.font,
+      height: label.height,
+      paddingX: label.paddingX,
+      width: label.width,
+      accent: label.accent,
+    });
+  }
+  for (const fleet of state.fleets || []) {
+    if (
+      !fleet ||
+      !(fleet.count > 0) ||
+      fleet.planet !== null ||
+      fleet.target === null
+    ) {
+      continue;
+    }
+    const label = labelLayout.fleets.get(fleet.id);
+    if (!label) continue;
+    drawPill(ctx, label.text, label.x, label.y, {
+      font: label.font,
+      height: label.height,
+      paddingX: label.paddingX,
+      width: label.width,
+      accent: label.accent,
+    });
+  }
+
+  drawDragLines(
+    ctx,
+    state,
+    view,
+    visualPlanets,
+    bodyOrbitLayout,
+    transform,
+    touch,
+    labelScale,
+  );
+  drawSelectionHighlights(
+    ctx,
+    state,
+    view,
+    visualPlanets,
+    transform,
+    touch,
+    labelScale,
+  );
+  ctx.restore();
+}
+
+function drawFlightOrbitTracks(ctx, planet, info) {
+  const color = ownerColor(planet.owner);
+  const baseRadius = planet.radius * PLANET_DRAW_SCALE;
+  const scale = baseRadius > 0 ? info.radius / baseRadius : 1;
+  for (let i = 0; i < ORBIT_RINGS.length; i += 1) {
+    const ring = ORBIT_RINGS[i];
+    const canvasRadius = ringRadius(planet, i) * scale;
+    ctx.save();
+    ctx.translate(info.center.x, info.center.y);
+    ctx.rotate(ring.tilt);
+    ctx.scale(1, ring.squash);
+    ctx.beginPath();
+    ctx.arc(0, 0, canvasRadius, 0, TAU);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.15;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawBodyGlyph(ctx, body, state, transform, visualTick) {
+  const kind = getShipKind(body.kind);
+  const owner = body.owner === 0 || body.owner === 1 ? body.owner : null;
+  const color = ownerColor(owner);
+  const light = ownerLight(owner);
+  const shape = owner === null ? 'circle' : SIDE_SHAPES[owner];
+  const shipRadius =
+    kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
+  const bodyScale = Number.isFinite(body.scale) ? clamp(body.scale, 0.15, 1) : 1;
+  const drawScale = transform.scale * BODY_SHIP_SCALE * bodyScale;
+  const plateRadius =
+    Math.max(4.4, shipRadius * transform.scale * BODY_SHIP_SCALE * 1.28) *
+    bodyScale;
+  const shapeRadius = shape === 'hexagon' ? plateRadius * 1.1 : plateRadius;
+  const center = worldToCanvas(state, body.x, body.y);
+  const shipRecord = {
+    id: body.id,
+    owner: body.owner,
+    kind: body.kind,
+    count: body.weight,
+    x: body.x,
+    y: body.y,
+    planet: body.planet,
+    target: body.target,
+    angle: body.heading,
+  };
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  traceOwnerShape(ctx, shape, shapeRadius);
+  ctx.fillStyle = SHIP_PLATE_FILL;
+  ctx.globalAlpha = clamp(0.3 + 0.7 * bodyScale, 0.3, 1);
+  ctx.fill();
+  ctx.globalAlpha = 0.86;
+  ctx.strokeStyle = light;
+  ctx.lineWidth = Math.max(0.9, 1.15 * bodyScale);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  ctx.rotate(Number.isFinite(body.heading) ? body.heading : 0);
+  ctx.scale(drawScale, drawScale);
+  if (Number.isFinite(body.engine) && body.engine > 0.45) {
+    ctx.beginPath();
+    ctx.arc(-shipRadius * 1.15, 0, shipRadius * 0.42, 0, TAU);
+    ctx.fillStyle = light;
+    ctx.globalAlpha = (body.engine - 0.45) * 1.3;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  const shipView = {
+    color,
+    light,
+    outline: OUTLINE,
+    shape,
+    shapeMarker: shape,
+    radius: shipRadius,
+    tick: visualTick,
+    scale: drawScale,
+  };
+  kind.draw(ctx, shipRecord, shipView);
+  ctx.restore();
+}
+
+function drawWreck(ctx, body, state, transform) {
+  const life = Math.max(1, Number(body.wreckLife) || 1);
+  const progress = clamp((Number(body.wreckAge) || 0) / life, 0, 1);
+  const fade = (1 - progress) * (1 - progress);
+  if (fade <= 0.01) return;
+  const center = worldToCanvas(state, body.x, body.y);
+  const color = ownerColor(body.owner);
+  const light = ownerLight(body.owner);
+  const size = BODY_SHIP_SCALE * transform.scale;
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  ctx.rotate((Number.isFinite(body.heading) ? body.heading : 0) + progress * 1.6);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, (4 + progress * 11) * size * 0.7, 0, TAU);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = fade * 0.16;
+  ctx.fill();
+
+  for (let i = 0; i < 3; i += 1) {
+    const angle = (i / 3) * TAU + (Number(body.wreckSpin) || 0) * 0.3;
+    const near = (3 + progress * 4) * size;
+    const far = near + (4 + progress * 7) * size;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(angle) * near, Math.sin(angle) * near);
+    ctx.lineTo(Math.cos(angle) * far, Math.sin(angle) * far);
+    ctx.strokeStyle = i === 0 ? light : color;
+    ctx.globalAlpha = fade;
+    ctx.lineWidth = Math.max(0.7, (1 - progress) * 2) * size * 0.6;
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(0.7, (2.8 - progress * 2.2) * size * 0.6), 0, TAU);
+  ctx.fillStyle = light;
+  ctx.globalAlpha = fade;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFlightEffects(ctx, state, view, planetsInfo, transform, visualTick) {
+  const events = Array.isArray(view.events) ? view.events : [];
+  for (const event of events) {
+    if (!event || typeof event.type !== 'string') continue;
+    const age = visualTick - event.tick;
+    if (!Number.isFinite(age) || age < 0) continue;
+
+    if (event.type === 'capture') {
+      if (age > FLIGHT_CAPTURE_TICKS) continue;
+      const info = planetsInfo.get(event.planet);
+      if (!info) continue;
+      const progress = age / FLIGHT_CAPTURE_TICKS;
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const color = ownerColor(event.newOwner);
+      const light = ownerLight(event.newOwner);
+      const waveRadius = info.radius + 6 + eased * 44;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(info.center.x, info.center.y, info.radius * (0.55 + 0.45 * eased), 0, TAU);
+      ctx.fillStyle = light;
+      ctx.globalAlpha = (1 - progress) * 0.16;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(info.center.x, info.center.y, waveRadius, 0, TAU);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = (1 - progress) * 0.35;
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      ctx.globalAlpha = 1 - progress;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(info.center.x, info.center.y, waveRadius - 3, 0, TAU);
+      ctx.strokeStyle = light;
+      ctx.globalAlpha = (1 - progress) * 0.8;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
+    if (event.type === 'launch') {
+      if (age > FLIGHT_LAUNCH_TICKS) continue;
+      const info = planetsInfo.get(event.planet);
+      if (!info) continue;
+      const progress = age / FLIGHT_LAUNCH_TICKS;
+      const alpha = Math.max(0, 1 - progress);
+      const color = ownerColor(event.owner);
+      const light = ownerLight(event.owner);
+      const outer = info.radius + 7 + progress * 24;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(info.center.x, info.center.y, outer, 0, TAU);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.lineWidth = 1.4 + alpha * 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(info.center.x, info.center.y, outer - 4, 0, TAU);
+      ctx.strokeStyle = light;
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.lineWidth = 1 + alpha;
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
+    if (event.type === 'build') {
+      if (age > FLIGHT_BUILD_TICKS) continue;
+      const progress = age / FLIGHT_BUILD_TICKS;
+      const center = worldToCanvas(state, event.x, event.y);
+      const color = ownerColor(event.owner);
+      const light = ownerLight(event.owner);
+      const alpha = Math.max(0, 1 - progress);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, 2 + progress * 10, 0, TAU);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, Math.max(0.8, 2.4 * alpha), 0, TAU);
+      ctx.fillStyle = light;
+      ctx.globalAlpha = alpha;
+      ctx.fill();
+      ctx.restore();
+      continue;
+    }
+
+    if (event.type === 'death') {
+      if (age > FLIGHT_DEATH_TICKS) continue;
+      const progress = age / FLIGHT_DEATH_TICKS;
+      const fade = (1 - progress) * (1 - progress);
+      const center = worldToCanvas(state, event.x, event.y);
+      const color = ownerColor(event.owner);
+      const light = ownerLight(event.owner);
+      const seed = Number.isFinite(Number(event.seed))
+        ? Number(event.seed)
+        : Number(event.bodyId) || 1;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, 3 + progress * 12, 0, TAU);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = fade * 0.16;
+      ctx.fill();
+      for (let i = 0; i < 5; i += 1) {
+        const angle = hashUnit(seed, i * 31, 71) * TAU;
+        const near = (2 + progress * 4) * 1.2;
+        const far = near + (5 + hashUnit(seed, i * 17, 89) * 9) * (0.5 + progress);
+        ctx.beginPath();
+        ctx.moveTo(center.x + Math.cos(angle) * near, center.y + Math.sin(angle) * near);
+        ctx.lineTo(center.x + Math.cos(angle) * far, center.y + Math.sin(angle) * far);
+        ctx.strokeStyle = i % 2 === 0 ? light : color;
+        ctx.globalAlpha = fade;
+        ctx.lineWidth = Math.max(0.8, (1 - progress) * 2);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, Math.max(0.8, 3.2 * (1 - progress)), 0, TAU);
+      ctx.fillStyle = light;
+      ctx.globalAlpha = fade;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+function drawFlightShots(ctx, state, view, byId, transform, visualTick) {
+  const shots = Array.isArray(view.shots) ? view.shots : [];
+  for (const shot of shots) {
+    if (!shot) continue;
+    const age = visualTick - shot.tick;
+    if (!Number.isFinite(age) || age < 0 || age > FLIGHT_SHOT_TICKS) continue;
+    const shooter = byId.get(shot.shooter);
+    const target = byId.get(shot.target);
+    if (!shooter || !target) continue;
+    const alpha = Math.max(0, 1 - age / FLIGHT_SHOT_TICKS);
+    const origin = worldToCanvas(state, shot.x1, shot.y1);
+    const hit = worldToCanvas(state, shot.x2, shot.y2);
+    const color = ownerColor(shooter.owner);
+    const light = ownerLight(shooter.owner);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(origin.x, origin.y);
+    ctx.lineTo(hit.x, hit.y);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha * 0.38;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = alpha * 0.9;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.strokeStyle = light;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(hit.x, hit.y, 1.4 + alpha * 1.5, 0, TAU);
+    ctx.fillStyle = light;
+    ctx.globalAlpha = alpha;
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function placeBodyCountLabels(
+  ctx,
+  state,
+  planetsInfo,
+  fleetClusters,
+  transform,
+  labelScale,
+) {
+  const obstacles = [];
+  const labels = [];
+  for (const planet of state.planets) {
+    const info = planetsInfo.get(planet.id);
+    const half = info.extent + 4;
+    obstacles.push(
+      rectFromCenter(info.center.x, info.center.y, half * 2, half * 2),
+    );
+  }
+  for (const cluster of fleetClusters.values()) {
+    const center = worldToCanvas(state, cluster.x, cluster.y);
+    const half = cluster.radius * transform.scale + 10;
+    obstacles.push(rectFromCenter(center.x, center.y, half * 2, half * 2));
+  }
+
+  for (const planet of state.planets) {
+    const info = planetsInfo.get(planet.id);
+    const text = countText(planet.ships);
+    const metrics = countLabelMetrics(ctx, text, FONT_BADGE, 20, 8, labelScale);
+    const halfDiagonal = Math.hypot(metrics.width / 2, metrics.height / 2);
+    const baseAngle = Math.PI / 2;
+    const baseDistance = info.extent + 14 + halfDiagonal;
+    const owner = planet.owner === 0 || planet.owner === 1 ? planet.owner : null;
+    labels.push({
+      target: 'planet',
+      planetId: planet.id,
+      sequence: labels.length,
+      text,
+      width: metrics.width,
+      height: metrics.height,
+      paddingX: metrics.paddingX,
+      font: metrics.font,
+      accent: owner === null ? NEUTRAL : SIDE_COLORS[owner],
+      anchor: info.center,
+      preferred: {
+        x: info.center.x + Math.cos(baseAngle) * baseDistance,
+        y: info.center.y + Math.sin(baseAngle) * baseDistance,
+      },
+      baseAngle,
+      baseDistance,
+      clearRadius: info.extent,
+    });
+  }
+
+  for (const fleet of state.fleets || []) {
+    if (
+      !fleet ||
+      !(fleet.count > 0) ||
+      fleet.planet !== null ||
+      fleet.target === null
+    ) {
+      continue;
+    }
+    const cluster = fleetClusters.get(fleet.id);
+    const anchor = cluster
+      ? worldToCanvas(state, cluster.x, cluster.y)
+      : worldToCanvas(state, fleet.x, fleet.y);
+    const clusterRadius = cluster ? cluster.radius * transform.scale : 0;
+    const text = countText(fleet.count);
+    const metrics = countLabelMetrics(
+      ctx,
+      text,
+      FONT_BADGE_SMALL,
+      17,
+      6,
+      labelScale,
+    );
+    const halfDiagonal = Math.hypot(metrics.width / 2, metrics.height / 2);
+    const baseAngle = (Number.isFinite(fleet.angle) ? fleet.angle : 0) + Math.PI;
+    const baseDistance = clusterRadius + 18 + halfDiagonal;
+    labels.push({
+      target: 'fleet',
+      fleetId: fleet.id,
+      sequence: labels.length,
+      text,
+      width: metrics.width,
+      height: metrics.height,
+      paddingX: metrics.paddingX,
+      font: metrics.font,
+      accent: ownerColor(fleet.owner),
+      anchor,
+      preferred: {
+        x: anchor.x + Math.cos(baseAngle) * baseDistance,
+        y: anchor.y + Math.sin(baseAngle) * baseDistance,
+      },
+      baseAngle,
+      baseDistance,
+      clearRadius: clusterRadius,
+    });
+  }
+
+  labels.sort((a, b) => {
+    if (a.target !== b.target) return a.target === 'planet' ? -1 : 1;
+    if (a.target === 'planet') return a.planetId - b.planetId;
+    return a.fleetId - b.fleetId || a.sequence - b.sequence;
+  });
+
+  const placements = { planets: new Map(), fleets: new Map() };
+  for (const label of labels) {
+    const candidates = labelCandidatePositions(label, labelScale);
+    let chosen = candidates[0];
+    let bestScore = Infinity;
+    for (const candidate of candidates) {
+      const rect = rectFromCenter(
+        candidate.x,
+        candidate.y,
+        label.width,
+        label.height,
+      );
+      let fits = canvasRectFits(rect);
+      if (fits) {
+        for (const obstacle of obstacles) {
+          if (rectsOverlap(rect, obstacle, LABEL_GAP)) {
+            fits = false;
+            break;
+          }
+        }
+      }
+      if (fits) {
+        chosen = candidate;
+        break;
+      }
+      const score = labelFallbackScore(rect, obstacles);
+      if (score < bestScore) {
+        bestScore = score;
+        chosen = candidate;
+      }
+    }
+
+    const halfWidth = label.width / 2;
+    const halfHeight = label.height / 2;
+    const minX = LABEL_EDGE_MARGIN + halfWidth;
+    const maxX = VIEW_WIDTH - LABEL_EDGE_MARGIN - halfWidth;
+    const minY = LABEL_EDGE_MARGIN + halfHeight;
+    const maxY = VIEW_HEIGHT - LABEL_EDGE_MARGIN - halfHeight;
+    const x = maxX >= minX ? clamp(chosen.x, minX, maxX) : VIEW_WIDTH / 2;
+    const y = maxY >= minY ? clamp(chosen.y, minY, maxY) : VIEW_HEIGHT / 2;
+
+    const placed = { ...label, x, y };
+    obstacles.push(rectFromCenter(x, y, label.width, label.height));
+    if (label.target === 'planet') placements.planets.set(label.planetId, placed);
+    else placements.fleets.set(label.fleetId, placed);
+  }
+  return placements;
 }

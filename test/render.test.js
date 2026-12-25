@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 
 import { createMatch, step, winner } from '../game/rules/world.js';
 import { autoOrders } from '../game/rules/rival.js';
+import { createFlight } from '../game/draw/flight.js';
 import {
   VIEW_WIDTH,
   VIEW_HEIGHT,
@@ -18,6 +19,7 @@ import {
   SIDE_COLORS_LIGHT,
   SIDE_NAMES,
   SIDE_SHAPES,
+  PLANET_DRAW_SCALE,
   NEUTRAL,
   BACKGROUND,
   BADGE_FILL,
@@ -1027,4 +1029,205 @@ test('renderer and theme use no wall clock, unseeded randomness or browser globa
       assert.ok(!source.includes(token), `${file} must not use ${token}`);
     }
   }
+});
+
+function replaySceneWithFlight(ticks) {
+  const state = createMatch({ seed: 1 });
+  const flight = createFlight(state);
+  for (let i = 0; i < ticks; i += 1) {
+    if (!winner(state)) step(state, autoOrders(state));
+    flight.step(state);
+  }
+  return { state, flight };
+}
+
+test('drawing bodies uses larger worlds, round-1 hulls, and clear labels', () => {
+  const { state, flight } = replaySceneWithFlight(4270);
+  const view = {
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+    visualTick: flight.tick,
+  };
+  const beforeState = JSON.stringify(state);
+  const beforeFlight = JSON.stringify({
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+  });
+
+  const drawn = new GeometryContext2D();
+  draw(drawn, state, view);
+  assert.equal(JSON.stringify(state), beforeState, 'body drawing must not mutate the rules');
+  assert.equal(
+    JSON.stringify({
+      bodies: flight.bodies,
+      shots: flight.shots,
+      events: flight.events,
+    }),
+    beforeFlight,
+    'body drawing must not mutate the flight layer',
+  );
+
+  const again = new GeometryContext2D();
+  draw(again, state, view);
+  assert.deepEqual(again.calls, drawn.calls, 'the same bodies draw the same calls');
+
+  const plain = new GeometryContext2D();
+  draw(plain, state);
+  const planet = state.planets[0];
+  const center = worldToCanvas(state, planet.x, planet.y);
+  const planetFillWidth = (ctx) => {
+    const shape = ctx.shapes.find(
+      (candidate) =>
+        candidate.kind === 'fill' &&
+        candidate.style === SIDE_COLORS[0] &&
+        Math.hypot(candidate.cx - center.x, candidate.cy - center.y) < 3 &&
+        candidate.maxX - candidate.minX > 20,
+    );
+    return shape ? shape.maxX - shape.minX : 0;
+  };
+  const plainWidth = planetFillWidth(plain);
+  const bodiesWidth = planetFillWidth(drawn);
+  assert.ok(plainWidth > 0 && bodiesWidth > 0, 'planet bodies must be filled');
+  assert.ok(
+    Math.abs(bodiesWidth / plainWidth - PLANET_DRAW_SCALE) < 0.03,
+    `bodies path drew planet width ratio ${(bodiesWidth / plainWidth).toFixed(3)}, want ${PLANET_DRAW_SCALE}`,
+  );
+
+  const plates = drawn.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === SHIP_PLATE_FILL,
+  );
+  assert.ok(plates.length > 10, 'bodies path should draw ship plates');
+  const plateWidths = plates
+    .map((shape) => shape.maxX - shape.minX)
+    .filter((width) => width > 8);
+  const largestPlate = Math.max(...plateWidths);
+  assert.ok(
+    largestPlate >= 11 && largestPlate <= 20,
+    `largest body plate was ${largestPlate.toFixed(1)} px; ships should read at 12-20 px`,
+  );
+
+  const labels = drawn.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === BADGE_FILL,
+  );
+  assert.ok(
+    labels.length >= state.planets.length,
+    'every planet count and in-flight fleet count should be drawn',
+  );
+  for (let i = 0; i < labels.length; i += 1) {
+    assert.ok(
+      labels[i].minX >= 0 &&
+        labels[i].minY >= 0 &&
+        labels[i].maxX <= VIEW_WIDTH &&
+        labels[i].maxY <= VIEW_HEIGHT,
+      `body count label ${i} leaves the canvas: ${describeShape(labels[i])}`,
+    );
+    for (let j = i + 1; j < labels.length; j += 1) {
+      assert.ok(
+        !shapesOverlap(labels[i], labels[j]),
+        `body count labels overlap: ${describeShape(labels[i])} and ${describeShape(labels[j])}`,
+      );
+    }
+  }
+
+  const noBodiesWithShot = new FakeContext2D();
+  const noBodies = new FakeContext2D();
+  const ghostShot = {
+    shooter: 9999,
+    target: 9998,
+    x1: 100,
+    y1: 100,
+    x2: 200,
+    y2: 200,
+    tick: 0,
+  };
+  draw(noBodies, state, { bodies: [], shots: [], events: [], visualTick: 1 });
+  draw(noBodiesWithShot, state, {
+    bodies: [],
+    shots: [ghostShot],
+    events: [],
+    visualTick: 1,
+  });
+  assert.deepEqual(
+    noBodiesWithShot.calls,
+    noBodies.calls,
+    'a shot with no shooter and target bodies must draw nothing',
+  );
+});
+
+test('look maps a logical region onto the full canvas and invalid looks fall back', () => {
+  const { state, flight } = replaySceneWithFlight(4270);
+  const view = {
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+    visualTick: flight.tick,
+  };
+  const plain = new FakeContext2D();
+  draw(plain, state, view);
+
+  const zoom = new FakeContext2D();
+  draw(zoom, state, { ...view, look: { x: 480, y: 90, width: 320 } });
+  assert.deepEqual(
+    zoom.calls.slice(0, 3),
+    ['save()', 'scale(4,4)', 'translate(-480,-90)'],
+    'look must scale and translate the logical picture region',
+  );
+  assert.equal(zoom.calls[zoom.calls.length - 1], 'restore()');
+  assert.notDeepEqual(zoom.calls, plain.calls);
+
+  for (const bad of [null, {}, { x: 0, y: 0, width: 0 }, { x: 'wide', y: 0, width: 320 }]) {
+    const ctx = new FakeContext2D();
+    draw(ctx, state, { ...view, look: bad });
+    assert.deepEqual(
+      ctx.calls,
+      plain.calls,
+      `invalid look ${JSON.stringify(bad)} must fall back to the whole picture`,
+    );
+  }
+});
+
+test('capture and death effects age by flight visual ticks after the win', () => {
+  const { state, flight } = replaySceneWithFlight(5890);
+  assert.ok(winner(state), 'seed 1 should be won at tick 5890');
+  const visualTickAtWin = flight.tick;
+  for (let i = 0; i < 120; i += 1) flight.step(state);
+  const capture = flight.events.find(
+    (event) => event.type === 'capture' && event.tick === visualTickAtWin,
+  );
+  assert.ok(capture, 'the winning capture event must be recorded with the visual tick');
+
+  const view = {
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+    visualTick: flight.tick,
+  };
+  const withEffects = new GeometryContext2D();
+  draw(withEffects, state, view);
+  const withoutEffects = new GeometryContext2D();
+  draw(withoutEffects, state, { ...view, events: [] });
+  const captureColor = SIDE_COLORS[capture.newOwner];
+  const countStrokes = (ctx) =>
+    ctx.shapes.filter(
+      (shape) => shape.kind === 'stroke' && shape.style === captureColor,
+    ).length;
+  assert.ok(
+    countStrokes(withEffects) > countStrokes(withoutEffects),
+    'the winning capture ring must be drawn while its effect is live',
+  );
+
+  for (let i = 0; i < 100; i += 1) flight.step(state);
+  const later = new GeometryContext2D();
+  draw(later, state, {
+    ...view,
+    events: flight.events,
+    visualTick: flight.tick,
+  });
+  assert.equal(
+    countStrokes(later),
+    countStrokes(withoutEffects),
+    'the capture ring must stop drawing once its visual age passes the effect duration',
+  );
 });
