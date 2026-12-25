@@ -49,6 +49,7 @@ import {
   TEXT,
   OUTLINE,
   BADGE_FILL,
+  SHIP_PLATE_FILL,
   BADGE_STROKE,
   DEFENSE_TRACK,
   SOURCE_HIGHLIGHT,
@@ -270,13 +271,12 @@ function drawPill(ctx, text, x, y, options = {}) {
   const height = options.height || 20;
   const paddingX = options.paddingX || 8;
   const accent = options.accent || BADGE_STROKE;
+  const width = options.width || pillWidthFor(ctx, text, font, height, paddingX);
 
   ctx.save();
   ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const textWidth = ctx.measureText ? ctx.measureText(text).width : text.length * 7;
-  const width = Math.max(height + 6, textWidth + paddingX * 2);
 
   traceRoundedRect(ctx, x - width / 2, y - height / 2, width, height, height / 2);
   ctx.fillStyle = BADGE_FILL;
@@ -291,6 +291,64 @@ function drawPill(ctx, text, x, y, options = {}) {
   ctx.fillStyle = options.textColor || TEXT;
   ctx.fillText(text, x, y + 0.5);
   ctx.restore();
+}
+
+function pillWidthFor(ctx, text, font, height, paddingX) {
+  ctx.save();
+  ctx.font = font;
+  const textWidth = ctx.measureText ? ctx.measureText(text).width : text.length * 7;
+  ctx.restore();
+  return Math.max(height + 6, textWidth + paddingX * 2);
+}
+
+function canvasPillFits(x, y, width, height) {
+  return (
+    x - width / 2 >= 4 &&
+    x + width / 2 <= VIEW_WIDTH - 4 &&
+    y - height / 2 >= 4 &&
+    y + height / 2 <= VIEW_HEIGHT - 4
+  );
+}
+
+function positionBadgeClear(center, clearRadius, width, height, preferredAngles) {
+  const distance = clearRadius + Math.hypot(width / 2, height / 2) + 6;
+  for (const angle of preferredAngles) {
+    const x = center.x + Math.cos(angle) * distance;
+    const y = center.y + Math.sin(angle) * distance;
+    if (canvasPillFits(x, y, width, height)) return { x, y };
+  }
+
+  const fallback = preferredAngles[0] || 0;
+  return {
+    x: clamp(
+      center.x + Math.cos(fallback) * distance,
+      width / 2 + 4,
+      VIEW_WIDTH - width / 2 - 4,
+    ),
+    y: clamp(
+      center.y + Math.sin(fallback) * distance,
+      height / 2 + 4,
+      VIEW_HEIGHT - height / 2 - 4,
+    ),
+  };
+}
+
+function badgeAnglesAround(preferred) {
+  const offsets = [
+    0,
+    Math.PI / 2,
+    -Math.PI / 2,
+    Math.PI,
+    Math.PI / 4,
+    -Math.PI / 4,
+    (3 * Math.PI) / 4,
+    (-3 * Math.PI) / 4,
+    Math.PI / 8,
+    -Math.PI / 8,
+    (3 * Math.PI) / 8,
+    (-3 * Math.PI) / 8,
+  ];
+  return offsets.map((offset) => preferred + offset);
 }
 
 function drawBackground(ctx, state) {
@@ -387,6 +445,7 @@ function prepareOrbitLanes(planet, fleets, planetRadius, scale) {
       }),
     );
     const radius = cursor + (totalGlyphs > 12 ? 3 : 0);
+    const plateOuter = maxPlateRadius * (group.owner === 1 ? 1.1 : 1);
     lanes.push({
       owner: group.owner,
       fleets: group.fleets,
@@ -394,13 +453,14 @@ function prepareOrbitLanes(planet, fleets, planetRadius, scale) {
       totalGlyphs,
       radius,
       plateRadius: maxPlateRadius,
+      plateOuter,
     });
     cursor = radius + maxPlateRadius * 2 + 4.5;
   }
 
   let extent = 0;
   for (const lane of lanes) {
-    extent = Math.max(extent, lane.radius + lane.plateRadius + 1.5);
+    extent = Math.max(extent, lane.radius + lane.plateOuter + 1.5);
   }
   return { lanes, extent };
 }
@@ -730,6 +790,23 @@ function drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform) {
     const layout = orbitLayout.get(planet.id);
     if (!layout) continue;
 
+    const badgeFont = FONT_BADGE_SMALL;
+    const badgeHeight = 17;
+    const badgePaddingX = 6;
+    const orbitBadgeAngles = [
+      -Math.PI / 4,
+      (-3 * Math.PI) / 4,
+      -Math.PI / 2,
+      -Math.PI / 8,
+      (-7 * Math.PI) / 8,
+      (-3 * Math.PI) / 8,
+      (-5 * Math.PI) / 8,
+      Math.PI,
+      0,
+      Math.PI / 8,
+      (7 * Math.PI) / 8,
+      Math.PI / 2,
+    ];
     let badgeSlot = 0;
     for (let laneIndex = 0; laneIndex < layout.lanes.length; laneIndex += 1) {
       const lane = layout.lanes[laneIndex];
@@ -759,21 +836,38 @@ function drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform) {
         }
 
         if (fleet.count > glyphs && fleet.owner !== planet.owner) {
-          const badgeAngle = -Math.PI / 4 - badgeSlot * 0.55;
-          const bx = clamp(
-            center.x + Math.cos(badgeAngle) * (lane.radius + lane.plateRadius + 11),
-            46,
-            VIEW_WIDTH - 46,
+          const label = countText(fleet.count);
+          const badgeWidth = pillWidthFor(
+            ctx,
+            label,
+            badgeFont,
+            badgeHeight,
+            badgePaddingX,
           );
-          const by = clamp(
-            center.y + Math.sin(badgeAngle) * (lane.radius + lane.plateRadius + 11),
-            16,
-            VIEW_HEIGHT - 16,
+          const clearRadius = Math.max(
+            layout.extent,
+            lane.radius + lane.plateOuter,
           );
-          drawPill(ctx, countText(fleet.count), bx, by, {
-            font: FONT_BADGE_SMALL,
-            height: 17,
-            paddingX: 6,
+          const angles = [];
+          for (let i = 0; i < orbitBadgeAngles.length; i += 1) {
+            angles.push(orbitBadgeAngles[(badgeSlot + i) % orbitBadgeAngles.length]);
+          }
+          const startAngle = orbitBadgeAngles[badgeSlot % orbitBadgeAngles.length];
+          for (let i = 1; i < 16; i += 1) {
+            angles.push(startAngle + (i * TAU) / 16);
+          }
+          const badge = positionBadgeClear(
+            center,
+            clearRadius,
+            badgeWidth,
+            badgeHeight,
+            angles,
+          );
+          drawPill(ctx, label, badge.x, badge.y, {
+            font: badgeFont,
+            height: badgeHeight,
+            paddingX: badgePaddingX,
+            width: badgeWidth,
             accent: ownerColor(fleet.owner),
           });
           badgeSlot += 1;
@@ -810,13 +904,28 @@ function drawFlightFleets(ctx, state, transform) {
       drawShipGlyph(ctx, fleet, kind, state, x, y, heading, transform.scale);
     }
 
-    const badgeBack = halfLength + spacing * 0.6 + 14;
-    const bx = clamp(center.x - cos * badgeBack, 46, VIEW_WIDTH - 46);
-    const by = clamp(center.y - sin * badgeBack, 16, VIEW_HEIGHT - 16);
-    drawPill(ctx, countText(fleet.count), bx, by, {
-      font: FONT_BADGE_SMALL,
-      height: 17,
-      paddingX: 6,
+    const badgeFont = FONT_BADGE_SMALL;
+    const badgeHeight = 17;
+    const badgePaddingX = 6;
+    const label = countText(fleet.count);
+    const badgeWidth = pillWidthFor(ctx, label, badgeFont, badgeHeight, badgePaddingX);
+    const shipRadius =
+      kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
+    const plateRadius = Math.max(4.4, shipRadius * transform.scale * 1.28);
+    const plateOuter = plateRadius * (fleet.owner === 1 ? 1.1 : 1);
+    const glyphSpread = Math.hypot(halfLength, ((cols - 1) / 2) * spacing);
+    const badge = positionBadgeClear(
+      center,
+      glyphSpread + plateOuter,
+      badgeWidth,
+      badgeHeight,
+      badgeAnglesAround(heading + Math.PI),
+    );
+    drawPill(ctx, label, badge.x, badge.y, {
+      font: badgeFont,
+      height: badgeHeight,
+      paddingX: badgePaddingX,
+      width: badgeWidth,
       accent: ownerColor(fleet.owner),
     });
   }
@@ -835,7 +944,7 @@ function drawShipGlyph(ctx, fleet, kind, state, x, y, rotation, scale) {
   ctx.save();
   ctx.translate(x, y);
   traceOwnerShape(ctx, shape, plateShapeRadius);
-  ctx.fillStyle = 'rgba(4, 8, 18, 0.8)';
+  ctx.fillStyle = SHIP_PLATE_FILL;
   ctx.fill();
   ctx.globalAlpha = 0.86;
   ctx.strokeStyle = light;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createMatch } from '../game/rules/world.js';
+import { createMatch, step } from '../game/rules/world.js';
 import {
   VIEW_WIDTH,
   VIEW_HEIGHT,
@@ -17,6 +17,8 @@ import {
   SIDE_SHAPES,
   NEUTRAL,
   BACKGROUND,
+  BADGE_FILL,
+  SHIP_PLATE_FILL,
 } from '../game/theme.js';
 
 class FakeContext2D {
@@ -130,6 +132,171 @@ class FakeContext2D {
         this.stops.push([offset, color]);
       },
     };
+  }
+}
+
+class GeometryContext2D extends FakeContext2D {
+  constructor() {
+    super();
+    this.matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    this.matrixStack = [];
+    this.path = [];
+    this.shapes = [];
+  }
+
+  save() {
+    super.save();
+    this.matrixStack.push({
+      matrix: { ...this.matrix },
+      fillStyle: this._fillStyle,
+      strokeStyle: this._strokeStyle,
+      lineWidth: this._lineWidth,
+    });
+  }
+
+  restore() {
+    super.restore();
+    const saved = this.matrixStack.pop();
+    if (!saved) return;
+    this.matrix = saved.matrix;
+    this._fillStyle = saved.fillStyle;
+    this._strokeStyle = saved.strokeStyle;
+    this._lineWidth = saved.lineWidth;
+  }
+
+  translate(x, y) {
+    super.translate(x, y);
+    const m = this.matrix;
+    m.e += m.a * x + m.c * y;
+    m.f += m.b * x + m.d * y;
+  }
+
+  scale(x, y) {
+    super.scale(x, y);
+    const m = this.matrix;
+    m.a *= x;
+    m.b *= x;
+    m.c *= y;
+    m.d *= y;
+  }
+
+  rotate(angle) {
+    super.rotate(angle);
+    const m = this.matrix;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const { a, b, c, d } = m;
+    m.a = a * cos + c * sin;
+    m.b = b * cos + d * sin;
+    m.c = -a * sin + c * cos;
+    m.d = -b * sin + d * cos;
+  }
+
+  _point(x, y) {
+    const m = this.matrix;
+    return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+  }
+
+  _currentPath() {
+    return this.path[this.path.length - 1];
+  }
+
+  beginPath() {
+    super.beginPath();
+    this.path = [];
+  }
+
+  moveTo(x, y) {
+    super.moveTo(x, y);
+    this.path.push({ points: [this._point(x, y)], closed: false });
+  }
+
+  lineTo(x, y) {
+    super.lineTo(x, y);
+    let subpath = this._currentPath();
+    if (!subpath) {
+      subpath = { points: [], closed: false };
+      this.path.push(subpath);
+    }
+    subpath.points.push(this._point(x, y));
+  }
+
+  quadraticCurveTo(cx, cy, x, y) {
+    super.quadraticCurveTo(cx, cy, x, y);
+    const subpath = this._currentPath();
+    if (!subpath) return;
+    const p0 = subpath.points[subpath.points.length - 1];
+    const p1 = this._point(cx, cy);
+    const p2 = this._point(x, y);
+    for (let i = 1; i <= 6; i += 1) {
+      const t = i / 6;
+      const u = 1 - t;
+      subpath.points.push([
+        u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+        u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+      ]);
+    }
+  }
+
+  arc(x, y, radius, startAngle, endAngle) {
+    super.arc(x, y, radius, startAngle, endAngle);
+    let delta = endAngle - startAngle;
+    if (delta >= Math.PI * 2 - 1e-6) delta = Math.PI * 2;
+    const segments = Math.max(12, Math.ceil(Math.abs(delta) / (Math.PI / 24)));
+    const points = [];
+    for (let i = 0; i <= segments; i += 1) {
+      const angle = startAngle + delta * (i / segments);
+      points.push(
+        this._point(
+          x + Math.cos(angle) * radius,
+          y + Math.sin(angle) * radius,
+        ),
+      );
+    }
+    this.path.push({ points, closed: Math.abs(delta) >= Math.PI * 2 - 1e-6 });
+  }
+
+  closePath() {
+    super.closePath();
+    const subpath = this._currentPath();
+    if (subpath) subpath.closed = true;
+  }
+
+  _recordShape(kind, style, lineWidth) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const subpath of this.path) {
+      for (const [x, y] of subpath.points) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (!Number.isFinite(minX)) return;
+    this.shapes.push({
+      kind,
+      style,
+      lineWidth,
+      minX,
+      minY,
+      maxX,
+      maxY,
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+    });
+  }
+
+  fill() {
+    super.fill();
+    this._recordShape('fill', this._fillStyle, 0);
+  }
+
+  stroke() {
+    super.stroke();
+    this._recordShape('stroke', this._strokeStyle, this._lineWidth);
   }
 }
 
@@ -270,6 +437,57 @@ test('large orbiting and in-flight fleets cap glyphs but badge the real count', 
   const flightGlyphs = flightCtx.calls.filter((call) => call.startsWith('scale(')).length;
   assert.ok(flightGlyphs > 0 && flightGlyphs <= 8, 'flight glyphs stay capped at 8');
   assert.ok(flightCtx.calls.some((call) => call.startsWith('fillText(200,')));
+});
+
+test('a capped attacker badge stays clear of every outer orbital glyph', () => {
+  const state = createMatch({ seed: 1 });
+  for (let i = 0; i < 3600; i += 1) step(state, []);
+  step(state, [{ from: 0, to: 5 }]);
+  while (state.tick < 3924) step(state, []);
+
+  const attacker = state.fleets.find(
+    (fleet) => fleet.planet === 5 && fleet.owner === 0,
+  );
+  assert.ok(attacker, 'the legal scripted state has an attacker at planet 5');
+  assert.equal(attacker.count, 32);
+
+  const ctx = new GeometryContext2D();
+  draw(ctx, state);
+
+  const planet = state.planets[5];
+  const center = worldToCanvas(state, planet.x, planet.y);
+  const near = (shape, limit) =>
+    Math.hypot(shape.cx - center.x, shape.cy - center.y) <= limit;
+
+  const plates = ctx.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' &&
+      shape.style === SHIP_PLATE_FILL &&
+      near(shape, 90),
+  );
+  const badges = ctx.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' &&
+      shape.style === BADGE_FILL &&
+      near(shape, 140),
+  );
+
+  assert.ok(plates.length >= 2, 'the orbit lane draws ship glyph plates');
+  assert.ok(badges.length >= 2, 'the planet count and attacker badge are drawn');
+
+  const overlaps = (a, b) =>
+    a.minX < b.maxX &&
+    a.maxX > b.minX &&
+    a.minY < b.maxY &&
+    a.maxY > b.minY;
+  for (const badge of badges) {
+    for (const plate of plates) {
+      assert.ok(
+        !overlaps(badge, plate),
+        `badge (${badge.cx.toFixed(1)}, ${badge.cy.toFixed(1)}) overlaps an orbital glyph`,
+      );
+    }
+  }
 });
 
 test('renderer and theme use no wall clock, unseeded randomness or browser globals', () => {

@@ -26,6 +26,7 @@ export const TEXT_MUTED = '#9aa8bd';
 export const OUTLINE = '#040711';
 
 export const BADGE_FILL = 'rgba(4, 8, 18, 0.90)';
+export const SHIP_PLATE_FILL = 'rgba(4, 8, 18, 0.80)';
 export const BADGE_STROKE = 'rgba(203, 213, 225, 0.34)';
 export const DEFENSE_TRACK = 'rgba(203, 213, 225, 0.18)';
 
