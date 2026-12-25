@@ -19,6 +19,7 @@ import {
 } from '../game/rules/world.js';
 import {
   DEFAULT_KIND,
+  SHIP_KINDS,
   getShipKind,
   listShipKinds,
   validateShipKind,
@@ -230,6 +231,130 @@ test('hostile fleets fight automatically when they meet in flight', () => {
   );
   assert.equal(planetById(state, 0).owner, 0);
   assert.equal(planetById(state, 8).owner, 1);
+});
+
+test('flight combat attrition does not change when a side splits its ships into two fleets', () => {
+  const isolatedMatch = () => {
+    const state = createMatch({ seed: 21 });
+    for (const planet of state.planets) planet.owner = null;
+    state.fleets = [];
+    return state;
+  };
+  const addFlight = (state, owner, count, x, y, target) => {
+    const fleet = {
+      id: state.nextFleetId++,
+      owner,
+      kind: DEFAULT_KIND,
+      count,
+      x,
+      y,
+      planet: null,
+      target,
+      angle: 0,
+      pendingDamage: 0,
+    };
+    state.fleets.push(fleet);
+    return fleet;
+  };
+
+  const whole = isolatedMatch();
+  addFlight(whole, 0, 10, 500, 300, 0);
+  addFlight(whole, 1, 10, 500, 300, 8);
+
+  const split = isolatedMatch();
+  addFlight(split, 0, 5, 496, 300, 0);
+  addFlight(split, 0, 5, 504, 300, 0);
+  addFlight(split, 1, 10, 500, 300, 8);
+
+  for (let tick = 1; tick <= 300; tick += 1) {
+    step(whole, []);
+    step(split, []);
+    assert.equal(shipsOf(split, 0), shipsOf(whole, 0), `side 0 attrition differs at tick ${tick}`);
+    assert.equal(shipsOf(split, 1), shipsOf(whole, 1), `side 1 attrition differs at tick ${tick}`);
+    if (tick === 60) {
+      assert.equal(shipsOf(whole, 0), 4, '10 against 10 leaves 4 ships each after 60 ticks');
+      assert.equal(shipsOf(whole, 1), 4);
+      assert.equal(shipsOf(split, 0), 4);
+      assert.equal(shipsOf(split, 1), 4);
+      assert.equal(
+        split.fleets.filter((fleet) => fleet.owner === 0).length,
+        2,
+        'the split side still fights as two fleets',
+      );
+    }
+  }
+  assert.equal(shipsOf(whole, 0), 0);
+  assert.equal(shipsOf(whole, 1), 0);
+  assert.equal(shipsOf(split, 0), 0);
+  assert.equal(shipsOf(split, 1), 0);
+});
+
+test('planet combat attrition does not change when a side splits its ships into two fleets', () => {
+  const twinId = 'test-twin';
+  SHIP_KINDS.set(twinId, {
+    id: twinId,
+    name: 'Test Twin',
+    stats: { buildTime: 1.5, speed: 55, power: 1, radius: 3.2 },
+    ability: { id: 'none', onTick() {} },
+    draw() {},
+  });
+  try {
+    const isolatedMatch = () => {
+      const state = createMatch({ seed: 21 });
+      for (const planet of state.planets) planet.owner = null;
+      state.fleets = [];
+      return state;
+    };
+    const addOrbiter = (state, owner, kind, count) => {
+      const fleet = {
+        id: state.nextFleetId++,
+        owner,
+        kind,
+        count,
+        x: 500,
+        y: 300,
+        planet: 4,
+        target: null,
+        angle: 0,
+        pendingDamage: 0,
+      };
+      state.fleets.push(fleet);
+      return fleet;
+    };
+
+    const whole = isolatedMatch();
+    addOrbiter(whole, 0, DEFAULT_KIND, 10);
+    addOrbiter(whole, 1, DEFAULT_KIND, 10);
+
+    const split = isolatedMatch();
+    addOrbiter(split, 0, DEFAULT_KIND, 5);
+    addOrbiter(split, 0, twinId, 5);
+    addOrbiter(split, 1, DEFAULT_KIND, 10);
+
+    for (let tick = 1; tick <= 300; tick += 1) {
+      step(whole, []);
+      step(split, []);
+      assert.equal(shipsOf(split, 0), shipsOf(whole, 0), `side 0 attrition differs at tick ${tick}`);
+      assert.equal(shipsOf(split, 1), shipsOf(whole, 1), `side 1 attrition differs at tick ${tick}`);
+      if (tick === 60) {
+        assert.equal(shipsOf(whole, 0), 4);
+        assert.equal(shipsOf(whole, 1), 4);
+        assert.equal(shipsOf(split, 0), 4);
+        assert.equal(shipsOf(split, 1), 4);
+        assert.equal(
+          split.fleets.filter((fleet) => fleet.owner === 0 && fleet.planet === 4).length,
+          2,
+          'the two kinds keep the split fleets separate at the planet',
+        );
+      }
+    }
+    assert.equal(shipsOf(whole, 0), 0);
+    assert.equal(shipsOf(whole, 1), 0);
+    assert.equal(shipsOf(split, 0), 0);
+    assert.equal(shipsOf(split, 1), 0);
+  } finally {
+    SHIP_KINDS.delete(twinId);
+  }
 });
 
 test('attackers overpower a neutral planet, capture it, and then orbit it', () => {

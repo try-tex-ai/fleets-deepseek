@@ -47,6 +47,17 @@
  *    same owner and kind merge, and planet.ships is resynced.
  * 8. Events older than EVENT_TICKS are pruned.
  *
+ * Combat
+ * ------
+ * Each ship deals its kind's `power` damage per second and needs `power`
+ * damage to die. A fleet's total output per step is capped at the sum of its
+ * ships' power; that output is shared among the hostile fleets it is in
+ * contact with (in flight) or among the other side's fleets at the planet,
+ * in proportion to each enemy fleet's power, so every ship on a side deals
+ * and takes the same rate. In one fight, ships of the same owner and `power`
+ * share a damage pool and losses are spread in proportion to fleet size, so
+ * splitting ships into more fleets never changes combat strength.
+ *
  * State shape
  * -----------
  * {
@@ -110,6 +121,7 @@ const ORBIT_GAP = 9;
 const ORBIT_SPEED = 0.7;
 const CONTACT_RADIUS = 9;
 const COMBAT_RATE = 1;
+const DAMAGE_PER_POWER_PER_STEP = COMBAT_RATE * DT;
 const PLANET_DAMAGE_RATE = 1;
 const GRID_CELL = 32;
 const TAU = Math.PI * 2;
@@ -415,7 +427,27 @@ function makeAbilityContext(state, kindId) {
   };
 }
 
-function flightPairs(flights) {
+function fleetPower(fleet) {
+  return fleet.count * getShipKind(fleet.kind).stats.power;
+}
+
+function groupFleetsByOwnerAndPower(fleets) {
+  const groups = new Map();
+  for (const fleet of fleets) {
+    const key = fleet.owner + ':' + getShipKind(fleet.kind).stats.power;
+    let group = groups.get(key);
+    if (!group) {
+      group = [];
+      groups.set(key, group);
+    }
+    group.push(fleet);
+  }
+  return Array.from(groups.values());
+}
+
+// Map of fleet id -> hostile fleets within CONTACT_RADIUS, found through a
+// coarse grid so the work stays near O(ships) even with many fleets.
+function flightContacts(flights) {
   const grid = new Map();
   for (const fleet of flights) {
     const key = Math.floor(fleet.x / GRID_CELL) + ',' + Math.floor(fleet.y / GRID_CELL);
@@ -428,7 +460,16 @@ function flightPairs(flights) {
   }
 
   const contactSq = CONTACT_RADIUS * CONTACT_RADIUS;
-  const pairs = [];
+  const contacts = new Map();
+  const link = (a, b) => {
+    let list = contacts.get(a.id);
+    if (!list) {
+      list = [];
+      contacts.set(a.id, list);
+    }
+    list.push(b);
+  };
+
   for (const a of flights) {
     const cx = Math.floor(a.x / GRID_CELL);
     const cy = Math.floor(a.y / GRID_CELL);
@@ -440,12 +481,15 @@ function flightPairs(flights) {
           if (b.id <= a.id || b.owner === a.owner) continue;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          if (dx * dx + dy * dy <= contactSq) pairs.push([a, b]);
+          if (dx * dx + dy * dy <= contactSq) {
+            link(a, b);
+            link(b, a);
+          }
         }
       }
     }
   }
-  return pairs;
+  return contacts;
 }
 
 function moveFleets(state) {
@@ -453,14 +497,10 @@ function moveFleets(state) {
     (fleet) => fleet.planet === null && fleet.target !== null && fleet.count > 0,
   );
 
-  const engaged = new Set();
-  for (const pair of flightPairs(flights)) {
-    engaged.add(pair[0].id);
-    engaged.add(pair[1].id);
-  }
+  const contacts = flightContacts(flights);
 
   for (const fleet of flights) {
-    if (engaged.has(fleet.id)) continue;
+    if (contacts.has(fleet.id)) continue;
     const target = planetById(state, fleet.target);
     if (!target) continue;
     const speed = getShipKind(fleet.kind).stats.speed;
@@ -497,13 +537,52 @@ function resolveFlightCombat(state) {
   const flights = state.fleets.filter(
     (fleet) => fleet.planet === null && fleet.target !== null && fleet.count > 0,
   );
-  for (const [a, b] of flightPairs(flights)) {
-    const aPower = a.count * getShipKind(a.kind).stats.power;
-    const bPower = b.count * getShipKind(b.kind).stats.power;
-    a.pendingDamage += bPower * COMBAT_RATE * DT;
-    b.pendingDamage += aPower * COMBAT_RATE * DT;
+  const contacts = flightContacts(flights);
+  const incoming = new Map();
+  for (const fleet of flights) {
+    const enemies = contacts.get(fleet.id);
+    if (!enemies) continue;
+    let enemyPower = 0;
+    for (const enemy of enemies) enemyPower += fleetPower(enemy);
+    if (enemyPower <= 0) continue;
+    // A fleet's output is its own ships' power, shared among the hostile
+    // fleets it is in contact with in proportion to each enemy fleet's power,
+    // so every ship on a side deals and takes the same rate regardless of how
+    // ships are grouped into fleets. Shares stay in raw power units until
+    // pooled per group below, which keeps splitting fleets exact.
+    const output = fleetPower(fleet);
+    for (const enemy of enemies) {
+      const share = output * (fleetPower(enemy) / enemyPower);
+      incoming.set(enemy.id, (incoming.get(enemy.id) || 0) + share);
+    }
   }
-  applyPendingDamage(state);
+  for (const component of contactComponents(flights, contacts)) {
+    applyDamageGroups(state, groupFleetsByOwnerAndPower(component), incoming);
+  }
+}
+
+// One connected group of fleets linked by hostile contact is one fight.
+function contactComponents(flights, contacts) {
+  const seen = new Set();
+  const components = [];
+  for (const start of flights) {
+    if (seen.has(start.id) || !contacts.has(start.id)) continue;
+    const stack = [start];
+    const component = [];
+    seen.add(start.id);
+    while (stack.length > 0) {
+      const fleet = stack.pop();
+      component.push(fleet);
+      for (const other of contacts.get(fleet.id) || []) {
+        if (!seen.has(other.id)) {
+          seen.add(other.id);
+          stack.push(other);
+        }
+      }
+    }
+    components.push(component);
+  }
+  return components;
 }
 
 function resolvePlanetCombat(state) {
@@ -516,11 +595,23 @@ function resolvePlanetCombat(state) {
     if (side0.length > 0 && side1.length > 0) {
       let power0 = 0;
       let power1 = 0;
-      for (const fleet of side0) power0 += fleet.count * getShipKind(fleet.kind).stats.power;
-      for (const fleet of side1) power1 += fleet.count * getShipKind(fleet.kind).stats.power;
-      for (const fleet of side0) fleet.pendingDamage += power1 * COMBAT_RATE * DT;
-      for (const fleet of side1) fleet.pendingDamage += power0 * COMBAT_RATE * DT;
-      applyPendingDamage(state);
+      for (const fleet of side0) power0 += fleetPower(fleet);
+      for (const fleet of side1) power1 += fleetPower(fleet);
+      // Each side deals its total power once per step, split across the other
+      // side's fleets in proportion to each fleet's power (equal damage per
+      // ship), never once per opposing fleet.
+      const incoming = new Map();
+      for (const fleet of side0) {
+        incoming.set(fleet.id, power1 * (fleetPower(fleet) / power0));
+      }
+      for (const fleet of side1) {
+        incoming.set(fleet.id, power0 * (fleetPower(fleet) / power1));
+      }
+      applyDamageGroups(
+        state,
+        [...groupFleetsByOwnerAndPower(side0), ...groupFleetsByOwnerAndPower(side1)],
+        incoming,
+      );
     }
 
     const defenders = present.filter((fleet) => fleet.count > 0 && fleet.owner === planet.owner);
@@ -529,9 +620,7 @@ function resolvePlanetCombat(state) {
     if (attackers.length === 0) continue;
 
     let attackPower = 0;
-    for (const fleet of attackers) {
-      attackPower += fleet.count * getShipKind(fleet.kind).stats.power;
-    }
+    for (const fleet of attackers) attackPower += fleetPower(fleet);
     if (planet.defense > 0) {
       planet.defense = Math.max(0, planet.defense - attackPower * PLANET_DAMAGE_RATE * DT);
     }
@@ -554,24 +643,74 @@ function resolvePlanetCombat(state) {
   }
 }
 
-function applyPendingDamage(state) {
-  for (const fleet of state.fleets) {
-    if (fleet.count <= 0 || fleet.pendingDamage <= 0) continue;
-    const power = getShipKind(fleet.kind).stats.power;
-    let killed = Math.floor(fleet.pendingDamage / power);
-    if (killed <= 0) continue;
-    if (killed > fleet.count) killed = fleet.count;
-    fleet.count -= killed;
-    fleet.pendingDamage -= killed * power;
-    if (fleet.pendingDamage < 0) fleet.pendingDamage = 0;
-    if (fleet.count <= 0) fleet.pendingDamage = 0;
-    emit(state, {
-      type: 'death',
-      x: fleet.x,
-      y: fleet.y,
-      owner: fleet.owner,
-      count: killed,
-    });
+// Apply pooled damage to fleets of one owner and one `power` inside a single
+// fight. Pooling before flooring losses keeps attrition independent of how
+// ships are split into fleets.
+function applyDamageGroups(state, groups, incoming) {
+  for (const group of groups) {
+    let carry = 0;
+    let stepPower = 0;
+    let totalCount = 0;
+    for (const fleet of group) {
+      carry += fleet.pendingDamage;
+      stepPower += incoming.get(fleet.id) || 0;
+      totalCount += fleet.count;
+    }
+    const stepDamage = stepPower * DAMAGE_PER_POWER_PER_STEP;
+    const totalDamage = carry + stepDamage;
+    if (totalDamage <= 0 || totalCount <= 0) continue;
+
+    const power = getShipKind(group[0].kind).stats.power;
+    let killed = Math.floor(totalDamage / power);
+    if (killed > totalCount) killed = totalCount;
+    const remainder = killed >= totalCount ? 0 : totalDamage - killed * power;
+
+    for (const fleet of group) fleet.pendingDamage = 0;
+
+    if (killed > 0) {
+      const shares = [];
+      let assigned = 0;
+      for (const fleet of group) {
+        const exact = (killed * fleet.count) / totalCount;
+        const lost = Math.min(fleet.count, Math.floor(exact));
+        shares.push({ fleet, lost, fraction: exact - lost });
+        assigned += lost;
+      }
+      let leftover = killed - assigned;
+      if (leftover > 0) {
+        const order = shares
+          .slice()
+          .sort((a, b) => b.fraction - a.fraction || a.fleet.id - b.fleet.id);
+        for (const share of order) {
+          if (leftover <= 0) break;
+          if (share.lost < share.fleet.count) {
+            share.lost += 1;
+            leftover -= 1;
+          }
+        }
+      }
+      for (const share of shares) {
+        if (share.lost <= 0) continue;
+        const fleet = share.fleet;
+        fleet.count -= share.lost;
+        emit(state, {
+          type: 'death',
+          x: fleet.x,
+          y: fleet.y,
+          owner: fleet.owner,
+          count: share.lost,
+        });
+      }
+    }
+
+    if (remainder > 0) {
+      for (const fleet of group) {
+        if (fleet.count > 0) {
+          fleet.pendingDamage = remainder;
+          break;
+        }
+      }
+    }
   }
 }
 
