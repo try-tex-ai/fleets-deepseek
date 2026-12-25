@@ -18,6 +18,8 @@ export const SIDE_COLORS_LIGHT = ['#bae6fd', '#fde68a'];
 export const SIDE_COLORS_DARK = ['#075985', '#7c2d12'];
 export const SIDE_SHAPES = ['circle', 'hexagon'];
 
+export const PLANET_DRAW_SCALE = 1.7;
+
 export const NEUTRAL = '#a7b4c8';
 export const NEUTRAL_DARK = '#334155';
 
