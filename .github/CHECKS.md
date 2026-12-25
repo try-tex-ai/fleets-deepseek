@@ -13,8 +13,8 @@ are squashed.
 - **tests** runs `npm test` on Node 22, with no packages installed. Run it
   yourself first.
   It passes while there is no `package.json` yet.
-- **pictures** opens the game in Chrome at each scene. It fails when a scene
-  throws, or is not ready in 15 seconds.
+- **pictures** opens the game in Chrome at each scene, then plays the ones
+  with a `motion`. It fails when a scene throws, or is not ready in 15 seconds.
 
 ```
 gh pr update-branch 12                  # when main has moved
@@ -46,11 +46,36 @@ path. Open the paths with your image tool: Read in Claude Code,
   an empty screen.
 - `.github/look.sh main` gets main's own. Look at them before a release.
 
-The sandbox has no Chrome, so GitHub takes the pictures. They are on the
-`pictures` branch. Leave that branch to the workflow. Clone with
+- `strip-<scene>.jpg` is 12 moments of a scene, and `phone-<scene>.jpg` is 3
+  of them at a phone's size.
+
+These are for the reviewer and for people. While you work, watch it yourself
+(next section): that takes seconds. The pictures are on the `pictures` branch.
+Leave that branch to the workflow. Clone with
 `gh repo clone <repo> -- --single-branch` to leave it out. The artifact
 on the run's page does not download in an agent's sandbox, which cannot
 reach the host that GitHub keeps artifacts on.
+
+## Watching it move
+
+```
+node .github/eyes/see.mjs arrival --out /tmp/look              # one scene
+node .github/eyes/see.mjs --out /tmp/look                    # every scene with a "motion"
+node .github/eyes/see.mjs arrival --every 3 --look 480,90,320 --out /tmp/look
+node .github/eyes/see.mjs --touch --out /tmp/look            # a finger plays: tap, drag, sweep
+```
+
+A scene drawn with WebGL takes 15 to 40 seconds in a sandbox, so give the
+command ten minutes, not the usual two, when it plays more than two.
+
+It prints the paths of JPEGs: a sheet of 12 moments, 3 moments at a phone's size, and
+how long a frame took. `--no-phone --no-times` is the quick way. In an agent's
+sandbox it first gets a browser from `deb.debian.org`, which the agent's
+settings must allow; that is about 15 seconds, again after the sandbox has
+slept. Its frame times come from a machine with no graphics card: compare them
+with main's, never with a phone. Words may be missing from pictures made in an
+agent's sandbox, which has few fonts. That is not the game's fault: GitHub's
+pictures show them.
 
 ## Scenes
 
@@ -71,6 +96,14 @@ reach the host that GitHub keeps artifacts on.
   use no `Math.random()`, no clock and no CSS animation, or every change
   shows as different from main.
 - A picture is 1280 by 720.
+- `motion` makes a scene one that is watched: `{ "every": 12, "frames": 12,
+  "look": [x, y, width] }` takes 12 moments, 12 ticks apart, from `ticks` on.
+  `look` is a part of the map, for a close-up. A game with a camera has
+  `window.fleets.look(x, y, width)`, which fills the canvas with that part from
+  the next draw on; without it the picture is cut to that part. With
+  `"sizes": true` too, and a `look` at most 320 wide, the phone view shows that
+  part three ways: close, dot for dot as a phone draws it, and as small as it
+  is in the hand.
 
 ## A release
 

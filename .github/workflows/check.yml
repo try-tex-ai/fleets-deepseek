@@ -57,7 +57,9 @@ jobs:
   pictures:
     name: ${{ github.event_name == 'push' && 'pictures on main' || 'pictures' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # WebGL drawn by the processor is slow: up to twelve scenes, main's and
+    # this change's, then most of them in motion.
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -80,7 +82,7 @@ jobs:
         # It is here, not in a file of its own, so that no agent can change
         # or break it. It serves <checkout>/game, opens each scene of
         # <checkout>/scenes.json in step mode (CHECKS.md) and saves
-        # <out>/<scene>.png. With no game or no scenes it saves nothing and
+        # <out>/<scene>.jpg. With no game or no scenes it saves nothing and
         # succeeds. A scene that throws, or is not ready in time, fails the
         # run after the others are taken. It has no dependencies: Node's own
         # WebSocket speaks to Chrome.
@@ -146,7 +148,9 @@ jobs:
           const profile = mkdtempSync(join(tmpdir(), 'pictures-'));
           const chrome = spawn(process.env.CHROME || 'google-chrome', [
             '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
-            '--no-default-browser-check', '--disable-background-networking', '--disable-gpu', '--hide-scrollbars', '--mute-audio',
+            '--no-default-browser-check', '--disable-background-networking', '--hide-scrollbars', '--mute-audio',
+            // The runner has no graphics card, and without these a page gets no WebGL.
+            '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
             '--force-device-scale-factor=1', '--force-color-profile=srgb', '--font-render-hinting=none',
             `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
           ], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -218,8 +222,8 @@ jobs:
               await run('document.fonts.ready.then(() => true)');
               await run(`Promise.resolve(window.fleets.advance(${ticks})).then(() => true)`);
               if (errors.length) throw new Error(errors[0]);
-              const { data } = await cmd('Page.captureScreenshot', { format: 'png' });
-              writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'));
+              const { data } = await cmd('Page.captureScreenshot', { format: 'jpeg', quality: 88 });
+              writeFileSync(join(out, `${name}.jpg`), Buffer.from(data, 'base64'));
             } finally {
               await send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
             }
@@ -254,6 +258,34 @@ jobs:
         run: node "$RUNNER_TEMP/pictures.mjs" before pictures/before || echo "::warning::Main has a scene that does not draw."
       - name: This change's scenes
         run: node "$RUNNER_TEMP/pictures.mjs" after pictures/after
+      - name: The scenes in motion
+        # eyes/see.mjs is main's, so a change cannot alter what looks at it.
+        # The sums it may have are here, where no agent can change them, so a
+        # merged change cannot either: a person changes both. A new sum goes
+        # below the one main has, or the pull request that brings it would fail.
+        # Only this change's scenes can fail.
+        env:
+          EYES: |
+            a0d2952a34f24aa134e0569216286b944a7f43eb88d4601b3ec20858f5623a08
+        run: |
+          eyes=before/.github/eyes/see.mjs
+          [ -f "$eyes" ] && [ -f after/scenes.json ] || { echo "No eyes on main, or no scenes, yet."; exit 0; }
+          sha256sum "$eyes" | cut -d" " -f1 | grep -qxF "$EYES" || { echo "::error::.github/eyes/see.mjs is not the one a person put there."; exit 1; }
+          look() {
+            [ -f "$1/scenes.json" ] || return 0
+            bad=0
+            node "$eyes" --from "$1" --out "$RUNNER_TEMP/motion/$1" || bad=1
+            mkdir -p "pictures/$1"
+            for f in "$RUNNER_TEMP/motion/$1"/*-strip.jpg "$RUNNER_TEMP/motion/$1"/*-phone.jpg; do
+              name=$(basename "$f" .jpg)
+              [ ! -f "$f" ] || cp "$f" "pictures/$1/${name##*-}-${name%-*}.jpg"
+            done
+            return "$bad"
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            look before || echo "::warning::Main has a scene that does not move."
+          fi
+          look after
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Also when a scene failed: the others still help.
         if: ${{ !cancelled() }}

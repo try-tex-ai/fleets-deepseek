@@ -46,8 +46,8 @@ jobs:
           REPO = os.environ["GITHUB_REPOSITORY"]
           SERVER = os.environ["GITHUB_SERVER_URL"]
           SHA = os.environ["HEAD_SHA"]
-          NAME = re.compile(r"(before|after)/([a-z0-9][a-z0-9-]{0,39})\.png")
-          MAX_ZIP, MAX_PNG, MAX_FILES, MAX_SIDE = 30_000_000, 2_000_000, 24, 2000
+          NAME = re.compile(r"(before|after)/([a-z0-9][a-z0-9-]{0,49})\.jpg")
+          MAX_ZIP, MAX_JPEG, MAX_FILES, MAX_SIDE = 120_000_000, 6_000_000, 72, 2000
           MARK = "<!-- pictures -->"
 
           def gh(*args, body=None):
@@ -55,10 +55,17 @@ jobs:
               extra = [] if body is None else ["--input", "-"]
               return subprocess.run(["gh", "api", *args, *extra], input=sent, check=True, stdout=subprocess.PIPE).stdout
 
-          def is_png(data):
-              if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR" or len(data) < 33:
+          def is_jpeg(data):
+              if data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
                   return False
-              return all(0 < side <= MAX_SIDE for side in struct.unpack(">II", data[16:24]))
+              at = 2
+              while at + 9 <= len(data) and data[at] == 0xFF:
+                  if data[at + 1] in (0xC0, 0xC1, 0xC2):  # the frame, which has its size
+                      return all(0 < side <= MAX_SIDE for side in struct.unpack(">HH", data[at + 5:at + 9]))
+                  if data[at + 1] == 0xDA:
+                      return False
+                  at += 2 + struct.unpack(">H", data[at + 2:at + 4])[0]
+              return False
 
           # Which pull request: from GitHub's event, never from the artifact,
           # and only while this commit is still its newest.
@@ -93,8 +100,8 @@ jobs:
                           print("skipped a file")
                           continue
                       with z.open(entry) as f:
-                          data = f.read(MAX_PNG + 1)
-                      if len(data) > MAX_PNG or not is_png(data):
+                          data = f.read(MAX_JPEG + 1)
+                      if len(data) > MAX_JPEG or not is_jpeg(data):
                           print("skipped a file")
                           continue
                       pictures[known.groups()] = data
@@ -103,7 +110,7 @@ jobs:
           # to that branch, so nothing from it is ever written to disk here: the
           # new tree is made in git's index, which keeps only files with the
           # names and kind this job makes.
-          OURS = re.compile(rb"(main|pr/([0-9]{1,9}))/(commit|(before|after)/[a-z0-9][a-z0-9-]{0,39}\.png)")
+          OURS = re.compile(rb"(main|pr/([0-9]{1,9}))/(commit|(before|after)/[a-z0-9][a-z0-9-]{0,49}\.jpg)")
           still_open = json.loads(gh(f"repos/{REPO}/pulls?state=open&per_page=100"))
           keep = None if len(still_open) == 100 else {str(p["number"]).encode() for p in still_open}
 
@@ -124,7 +131,7 @@ jobs:
                   return False
               return keep is None or known[2] is None or known[2] in keep
 
-          files = {f"{folder}/{side}/{scene}.png": data for (side, scene), data in pictures.items()}
+          files = {f"{folder}/{side}/{scene}.jpg": data for (side, scene), data in pictures.items()}
           files[f"{folder}/commit"] = (SHA + "\n").encode()
           for attempt in range(8):
               work = tempfile.mkdtemp()
@@ -160,7 +167,7 @@ jobs:
           if changed:
               lines += ["| Scene | Main | This change |", "|---|---|---|"]
           for s in changed:
-              cells = [f'<img src="{raw}/{side}/{s}.png" width="420">' if (side, s) in pictures else "none"
+              cells = [f'<img src="{raw}/{side}/{s}.jpg" width="420">' if (side, s) in pictures else "none"
                        for side in ("before", "after")]
               lines += [f"| {s} | {cells[0]} | {cells[1]} |"]
           if same:
