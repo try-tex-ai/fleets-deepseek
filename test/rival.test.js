@@ -13,25 +13,54 @@ const WIN_CAP = 36000;
 
 const distanceBetween = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+function assertValidOrders(state, orders, side = null) {
+  assert.ok(Array.isArray(orders), 'orders must be an array');
+  const usedSources = new Set();
+  for (const order of orders) {
+    assert.ok(order && typeof order === 'object', 'each order must be an object');
+    const from = planetById(state, order.from);
+    const to = planetById(state, order.to);
+    assert.ok(from, `order source planet ${order.from} must exist`);
+    assert.ok(to, `order target planet ${order.to} must exist`);
+    assert.notEqual(order.from, order.to, 'an order cannot target its own source');
+    assert.ok(from.owner === 0 || from.owner === 1, `source planet ${from.id} must be owned`);
+    if (side !== null) {
+      assert.equal(from.owner, side, `source planet ${from.id} must belong to side ${side}`);
+    }
+    const orbiting = state.fleets.some(
+      (fleet) =>
+        fleet.planet === from.id &&
+        fleet.owner === from.owner &&
+        fleet.count > 0,
+    );
+    assert.ok(orbiting, `source planet ${from.id} must have orbiting ships`);
+    assert.ok(!usedSources.has(from.id), `planet ${from.id} must not get two orders in one tick`);
+    usedSources.add(from.id);
+  }
+}
+
 function runMatch(seed, policy0, policy1, cap = WIN_CAP) {
   const state = createMatch({ seed });
   while (state.tick < cap) {
-    step(state, [...policy0(state), ...policy1(state)]);
+    const orders = [...policy0(state), ...policy1(state)];
+    assertValidOrders(state, orders);
+    step(state, orders);
     const won = winner(state);
     if (won) return won;
   }
   return null;
 }
 
-function orbitingShipsByPlanet(state) {
-  const orbiting = new Map();
-  for (const fleet of state.fleets) {
-    if (fleet.count <= 0 || fleet.planet === null) continue;
-    if (fleet.owner === 0 || fleet.owner === 1) {
-      orbiting.set(fleet.planet, (orbiting.get(fleet.planet) || 0) + fleet.count);
-    }
+function runSelfPlay(seed, cap = WIN_CAP) {
+  const state = createMatch({ seed });
+  while (state.tick < cap) {
+    const orders = autoOrders(state);
+    assertValidOrders(state, orders);
+    step(state, orders);
+    const won = winner(state);
+    if (won) return won;
   }
-  return orbiting;
+  return null;
 }
 
 // A simple, deterministic "person paying attention" policy for side 0: keep an
@@ -151,32 +180,6 @@ function attentiveOrders(state) {
   return orders;
 }
 
-function assertValidOrders(state, orders, side = null) {
-  assert.ok(Array.isArray(orders), 'orders must be an array');
-  const usedSources = new Set();
-  for (const order of orders) {
-    assert.ok(order && typeof order === 'object', 'each order must be an object');
-    const from = planetById(state, order.from);
-    const to = planetById(state, order.to);
-    assert.ok(from, `order source planet ${order.from} must exist`);
-    assert.ok(to, `order target planet ${order.to} must exist`);
-    assert.notEqual(order.from, order.to, 'an order cannot target its own source');
-    assert.ok(from.owner === 0 || from.owner === 1, `source planet ${from.id} must be owned`);
-    if (side !== null) {
-      assert.equal(from.owner, side, `source planet ${from.id} must belong to side ${side}`);
-    }
-    const orbiting = state.fleets.some(
-      (fleet) =>
-        fleet.planet === from.id &&
-        fleet.owner === from.owner &&
-        fleet.count > 0,
-    );
-    assert.ok(orbiting, `source planet ${from.id} must have orbiting ships`);
-    assert.ok(!usedSources.has(from.id), `planet ${from.id} must not get two orders in one tick`);
-    usedSources.add(from.id);
-  }
-}
-
 test('the rival beats a player who issues no orders, on several seeds', () => {
   const noOrders = () => [];
   const rival = (state) => chooseOrders(state, 1);
@@ -199,7 +202,7 @@ test('the rival loses to an attentive player, on several seeds', () => {
 test('a rival-vs-rival match using autoOrders reaches a winner', () => {
   let won = null;
   for (const seed of [1, 2, 3]) {
-    won = runMatch(seed, autoOrders, autoOrders);
+    won = runSelfPlay(seed);
     assert.ok(won, `seed ${seed}: rival-vs-rival must finish within ${WIN_CAP} ticks`);
   }
   assert.ok(won.side === 0 || won.side === 1);
@@ -237,7 +240,6 @@ test('the rival expands, defends and attacks during a match', () => {
   const state = createMatch({ seed: 5 });
   let expanded = false;
   let attacked = false;
-  let defended = false;
   for (let tick = 0; tick < 9000 && !(expanded && attacked); tick += 1) {
     const orders = chooseOrders(state, 1);
     assertValidOrders(state, orders, 1);
@@ -245,7 +247,6 @@ test('the rival expands, defends and attacks during a match', () => {
       const target = planetById(state, order.to);
       if (target.owner === null) expanded = true;
       if (target.owner === 0) attacked = true;
-      if (target.owner === 1) defended = true;
     }
     step(state, orders);
     if (winner(state)) break;
