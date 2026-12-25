@@ -63,8 +63,8 @@ export const VIEW_HEIGHT = 720;
 
 const TAU = Math.PI * 2;
 const MARGIN = 28;
-const PLANET_HIT_MIN = 38;
-const PLANET_HIT_PAD = 18;
+const PLANET_HIT_MIN = 52;
+const PLANET_HIT_PAD = 40;
 const ORBIT_GLYPH_CAP = 24;
 const FLIGHT_GLYPH_CAP = 8;
 const ORBIT_BASE_GAP = 19;
@@ -195,7 +195,7 @@ export function draw(ctx, state, view = {}) {
     });
   }
 
-  drawDragLines(ctx, state, safeView, planetsById, transform);
+  drawDragLines(ctx, state, safeView, planetsById, orbitLayout, transform);
   drawSelectionHighlights(ctx, state, safeView, planetsById, transform);
 
   ctx.restore();
@@ -792,7 +792,7 @@ function drawFlightFleets(ctx, state, transform) {
     const kind = getShipKind(fleet.kind);
     const center = worldToCanvas(state, fleet.x, fleet.y);
     const glyphs = Math.min(Math.max(1, Math.floor(fleet.count)), FLIGHT_GLYPH_CAP);
-    const spacing = Math.max(8.5, kind.stats.radius * transform.scale * 2.45);
+    const spacing = Math.max(9.4, kind.stats.radius * transform.scale * 2.75);
     const cols = glyphs === 1 ? 1 : 2;
     const rows = Math.ceil(glyphs / cols);
     const halfLength = ((rows - 1) * spacing) / 2;
@@ -907,7 +907,7 @@ function drawDeathFeedback(ctx, state, transform) {
   }
 }
 
-function drawDragLines(ctx, state, view, planetsById, transform) {
+function drawDragLines(ctx, state, view, planetsById, orbitLayout, transform) {
   if (!Array.isArray(view.sources) || !view.pointer) return;
   const pointerX = Number(view.pointer.x);
   const pointerY = Number(view.pointer.y);
@@ -931,13 +931,21 @@ function drawDragLines(ctx, state, view, planetsById, transform) {
       const targetCenter = worldToCanvas(state, targetPlanet.x, targetPlanet.y);
       endX = targetCenter.x;
       endY = targetCenter.y;
-      endPad = targetPlanet.radius * transform.scale + 17;
+      const targetLayout = orbitLayout.get(targetPlanet.id);
+      endPad = Math.max(
+        targetPlanet.radius * transform.scale + 17,
+        targetLayout ? targetLayout.extent + 10 : 0,
+      );
     }
 
     const dx = endX - sourceCenter.x;
     const dy = endY - sourceCenter.y;
     const distance = Math.hypot(dx, dy);
-    const startPad = sourceRadius + 15;
+    const sourceLayout = orbitLayout.get(source.id);
+    const startPad = Math.max(
+      sourceRadius + 15,
+      sourceLayout ? sourceLayout.extent + 8 : 0,
+    );
     if (distance <= startPad + endPad + 4) continue;
 
     const ux = dx / distance;
@@ -1019,16 +1027,6 @@ function drawSelectionHighlights(ctx, state, view, planetsById, transform) {
     ctx.globalAlpha = 0.82;
     ctx.lineWidth = 2.4;
     ctx.stroke();
-    for (let i = 0; i < 4; i += 1) {
-      const angle = i * (TAU / 4);
-      const x = center.x + Math.cos(angle) * (radius + 16.1);
-      const y = center.y + Math.sin(angle) * (radius + 16.1);
-      ctx.beginPath();
-      ctx.arc(x, y, 2, 0, TAU);
-      ctx.fillStyle = TARGET_HIGHLIGHT;
-      ctx.globalAlpha = 0.95;
-      ctx.fill();
-    }
     ctx.restore();
   }
 
