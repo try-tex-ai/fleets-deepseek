@@ -94,3 +94,80 @@ map, one ship kind, one rival, start/end/play again, three fixed scenes,
 
 See `BACKLOG.md`. Round 2 (eight ship kinds, choice in a match, balance check)
 is next; round 3 is whatever the player asks for.
+
+# Round 2 notes: touch controls on a phone
+
+The player asked for the phone touch fix **by itself**, before round 2 of
+`BRIEF.md`, and released as `round-2`. Their next message is about how the
+game looks. `BRIEF.md` round 2 (eight ship kinds) has not started.
+
+## What was built
+
+- `game/gesture.js`, `game/page.js`, `game/main.js` (PR #11,
+  `round-2/input`, merged as `73f33a9`): the page now uses Pointer Events
+  for both mouse and touch. A primary finger on an owned planet starts the
+  same drag a left mouse button does; moving over more owned planets adds
+  them as sources; releasing on a target queues one order per source.
+  Touch moves sample the segment between logical points at most 10 px apart
+  so a fast sweep still crosses planets. Mouse moves stay one point per
+  event, with the same rules as before.
+- **Interruptions cancel, never send:** a second finger, `pointercancel`,
+  `lostpointercapture`, window blur, `visibilitychange` to hidden, or the
+  match ending all clear the gesture and the `is-dragging` class without
+  queuing orders; a fresh drag works afterwards. During a player match the
+  page prevents `touchmove`, `contextmenu`, `gesturestart`/`change`/`end`,
+  `selectstart` and `dblclick`; Play and Play again still click.
+- `game/render.js` (PR #12, `round-2/render-touch`, merged as `a639ec5`):
+  `planetAt(state, x, y, { touch: true })` uses a 64 px minimum radius and
+  52 px pad (at least 48 CSS px across at a 568 CSS px wide landscape
+  stage, no overlaps at the start map). `view.labelScale` scales count
+  pill/badge fonts, heights, padding and widths, with more placement rings
+  at large scales. `view.touch` draws a thicker, outlined drag line with a
+  bigger arrowhead, larger source rings, and a large double target ring
+  (outer radius `radius + 18 + 20 * labelScale` logical px) that shows
+  around a thumb. Default views and mouse drags emit exactly the round-1
+  draw calls.
+- `game/index.html`, `game/style.css` (PR #13, `round-2/phone-layout`,
+  merged as `3019f2a`): fixed full-viewport body with `100dvw`/`100dvh`
+  (with `vw`/`vh` fallbacks) and safe-area padding; 16:9 stage fit; meta
+  viewport locks scale and uses `viewport-fit=cover`; `touch-action: none`,
+  `overscroll-behavior: none`, no user selection, no iOS callout, no tap
+  highlight; overlay minimums (heading 32, tagline/legend 14, reason 15,
+  button 16 px) and 44 px minimum Play buttons. The stage is still exactly
+  1280x720 at a 1280x720 viewport.
+- Tests: `test/input.test.js` drives the real page handlers through a
+  DOM/canvas stub (touch drag, fast touch sweep, cancel cases, mouse as
+  before, view fields, prevented gestures, scene mode). `test/render.test.js`
+  adds round-1 call fingerprints for the three scenes and mouse drag, touch
+  hit sizes, phone label scale + collision scan, and touch ring geometry.
+  `test/layout.test.js` checks the page shell and CSS invariants.
+
+## Decisions and why
+
+- **One gesture path for mouse and touch.** Pointer Events keep the mouse
+  behaviour unchanged while adding `pointercancel`, capture and pointer ids
+  that a second finger or a call needs. Cancelling on any interruption is
+  safer than resuming: nothing is sent and nothing stays stuck; the player
+  starts a fresh drag.
+- **Phone legibility rides in `view.labelScale`.** The page sends
+  `clamp(1280 / canvasCSSWidth, 1, 2.5)`, so at desktop 1280x720 the value
+  is 1 and the fixed scenes stay byte-identical; on a phone the count text
+  stays about 13 CSS px (planets) and 11 CSS px (fleets).
+- **Bigger hit circles only for touch.** Mouse hit radii are unchanged.
+  Touch radii stay non-overlapping at the starting map, so nearest-planet
+  picking is unambiguous.
+- **The browser gestures are stopped in both CSS and JS.** CSS `touch-action`
+  and the viewport meta stop pan/zoom; JS `preventDefault` covers `touchmove`,
+  context menu, iOS gesture events, selection and double tap during a match.
+- **No canvas backing-store change.** The 1280x720 backing is already wider
+  than a landscape phone's CSS width; sharper high-DPI backing is noted in
+  `BACKLOG.md` rather than added in this focused fix.
+- **`BRIEF.md` round 2 was not started.** The player said the next message
+  is about how the game looks, so the eight ship kinds remain in the backlog.
+
+## Verification
+
+- Fresh clone of `main` at `3019f2a`: `npm test` passes 61 tests (58
+  top-level plus 3 scene subtests), no failures.
+- On PRs #11, #12 and #13 both checks passed and the three scene pictures
+  were identical to main (GitHub pictures at 1280x720).

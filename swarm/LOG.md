@@ -59,3 +59,41 @@ Pull requests in this round, in merge order. All were squashed into `main`.
 
 - None during round 1. The round itself was requested by the player from
   `BRIEF.md`.
+
+# Round 2 log: touch controls
+
+Pull requests in this round, in merge order. All were squashed into `main`.
+
+## Pull requests
+
+- **PR #11 — `round-2/input`** (merged `73f33a9`): `game/gesture.js`,
+  `game/page.js`, `game/main.js`, `test/input.test.js`. Pointer Events for
+  mouse and touch, touch sweep sampling, interruption cancels, view
+  `touch`/`labelScale`, browser-gesture prevention during a match.
+- **PR #12 — `round-2/render-touch`** (merged `a639ec5`): `game/render.js`,
+  `game/theme.js`, `test/render.test.js`. Thumb-sized touch hit radius,
+  `labelScale` for phone-readable counts, finger-visible drag line/rings,
+  default scene and mouse-drag drawing unchanged.
+- **PR #13 — `round-2/phone-layout`** (merged `3019f2a`): `game/index.html`,
+  `game/style.css`, `test/layout.test.js`. Landscape fit with dynamic
+  viewport units and safe areas, no browser scroll/zoom/select/callout,
+  legible overlay text and 44 px Play buttons.
+- **PR #14 — `round-2/swarm`** (this PR): round-2 `swarm/NOTES.md`,
+  `swarm/BACKLOG.md`, `swarm/LOG.md`; merged by the captain and released as
+  `round-2`.
+
+## Send-backs
+
+- None during round 2; PRs #11, #12 and #13 were each reviewed and merged
+  on their first pass.
+
+## Rescues
+
+- None during round 2.
+
+## Times a person stepped in
+
+- None during the build. The player asked for the touch fix by itself,
+  before round 2 of `BRIEF.md`, and said their next message is about how
+  the game looks. Test count on a fresh clone of `main` at `3019f2a`:
+  `npm test` passed 61 tests (58 top-level plus 3 scene subtests).
