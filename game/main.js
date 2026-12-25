@@ -82,7 +82,7 @@ function resetView() {
 
 function stopClock() {
   loopMode = null;
-  if (frameHandle !== null) cancelAnimationFrame(frameHandle);
+  if (frameHandle !== null) window.cancelAnimationFrame(frameHandle);
   frameHandle = null;
   lastFrameTime = null;
   accumulator = 0;
@@ -91,7 +91,7 @@ function stopClock() {
 function startClock(mode) {
   stopClock();
   loopMode = mode;
-  frameHandle = requestAnimationFrame(clockFrame);
+  frameHandle = window.requestAnimationFrame(clockFrame);
 }
 
 function runPlayerTick() {
@@ -123,19 +123,19 @@ function clockFrame(now) {
     if (winner(state)) break;
   }
 
-  drawNow();
-
   const result = winner(state);
   if (result) {
     if (loopMode === 'player') {
       finishMatch(result);
     } else {
+      drawNow();
       stopClock();
     }
     return;
   }
 
-  frameHandle = requestAnimationFrame(clockFrame);
+  drawNow();
+  frameHandle = window.requestAnimationFrame(clockFrame);
 }
 
 function describeResult(result) {
