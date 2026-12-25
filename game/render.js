@@ -69,6 +69,31 @@ const PLANET_HIT_PAD = 40;
 const ORBIT_GLYPH_CAP = 24;
 const FLIGHT_GLYPH_CAP = 8;
 const ORBIT_BASE_GAP = 19;
+const PLANET_RING_PAD = 10;
+const LABEL_EDGE_MARGIN = 4;
+const LABEL_GAP = 2;
+const LABEL_DIRECTIONS = 16;
+const LABEL_RINGS = 6;
+const LABEL_FIRST_RING_STEP = 12;
+const LABEL_RING_STEP = 14;
+const LABEL_RING_GROWTH = 6;
+const LABEL_DIRECTION_OFFSETS = [
+  0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8,
+];
+const ORBIT_BADGE_ANGLES = [
+  -Math.PI / 4,
+  (-3 * Math.PI) / 4,
+  -Math.PI / 2,
+  -Math.PI / 8,
+  (-7 * Math.PI) / 8,
+  (-3 * Math.PI) / 8,
+  (-5 * Math.PI) / 8,
+  Math.PI,
+  0,
+  Math.PI / 8,
+  (7 * Math.PI) / 8,
+  Math.PI / 2,
+];
 const CAPTURE_TICKS = 45;
 const DEATH_TICKS = 36;
 const LAUNCH_TICKS = 20;
@@ -163,6 +188,8 @@ export function draw(ctx, state, view = {}) {
     );
   }
 
+  const labelLayout = placeCountLabels(ctx, state, transform, orbitLayout);
+
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.lineCap = 'round';
@@ -178,21 +205,19 @@ export function draw(ctx, state, view = {}) {
   }
 
   drawPlanetFeedback(ctx, state, planetsById, transform);
-  drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform);
-  drawFlightFleets(ctx, state, transform);
+  drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform, labelLayout);
+  drawFlightFleets(ctx, state, transform, labelLayout);
   drawDeathFeedback(ctx, state, transform);
 
   for (const planet of state.planets) {
-    const center = worldToCanvas(state, planet.x, planet.y);
-    const radius = planet.radius * transform.scale;
-    const layout = orbitLayout.get(planet.id);
-    const labelOffset = layout && layout.extent > 0 ? layout.extent + 14 : radius + 25;
-    const owner = planet.owner === 0 || planet.owner === 1 ? planet.owner : null;
-    drawPill(ctx, countText(planet.ships), center.x, center.y + labelOffset, {
-      font: FONT_BADGE,
-      height: 20,
-      paddingX: 8,
-      accent: owner === null ? NEUTRAL : SIDE_COLORS[owner],
+    const label = labelLayout.planets.get(planet.id);
+    if (!label) continue;
+    drawPill(ctx, label.text, label.x, label.y, {
+      font: label.font,
+      height: label.height,
+      paddingX: label.paddingX,
+      width: label.width,
+      accent: label.accent,
     });
   }
 
@@ -301,54 +326,322 @@ function pillWidthFor(ctx, text, font, height, paddingX) {
   return Math.max(height + 6, textWidth + paddingX * 2);
 }
 
-function canvasPillFits(x, y, width, height) {
-  return (
-    x - width / 2 >= 4 &&
-    x + width / 2 <= VIEW_WIDTH - 4 &&
-    y - height / 2 >= 4 &&
-    y + height / 2 <= VIEW_HEIGHT - 4
-  );
-}
-
-function positionBadgeClear(center, clearRadius, width, height, preferredAngles) {
-  const distance = clearRadius + Math.hypot(width / 2, height / 2) + 6;
-  for (const angle of preferredAngles) {
-    const x = center.x + Math.cos(angle) * distance;
-    const y = center.y + Math.sin(angle) * distance;
-    if (canvasPillFits(x, y, width, height)) return { x, y };
-  }
-
-  const fallback = preferredAngles[0] || 0;
+function rectFromCenter(x, y, width, height) {
   return {
-    x: clamp(
-      center.x + Math.cos(fallback) * distance,
-      width / 2 + 4,
-      VIEW_WIDTH - width / 2 - 4,
-    ),
-    y: clamp(
-      center.y + Math.sin(fallback) * distance,
-      height / 2 + 4,
-      VIEW_HEIGHT - height / 2 - 4,
-    ),
+    minX: x - width / 2,
+    minY: y - height / 2,
+    maxX: x + width / 2,
+    maxY: y + height / 2,
   };
 }
 
-function badgeAnglesAround(preferred) {
-  const offsets = [
-    0,
-    Math.PI / 2,
-    -Math.PI / 2,
-    Math.PI,
-    Math.PI / 4,
-    -Math.PI / 4,
-    (3 * Math.PI) / 4,
-    (-3 * Math.PI) / 4,
-    Math.PI / 8,
-    -Math.PI / 8,
-    (3 * Math.PI) / 8,
-    (-3 * Math.PI) / 8,
-  ];
-  return offsets.map((offset) => preferred + offset);
+function rectsOverlap(a, b, gap = 0) {
+  return (
+    a.minX - gap < b.maxX &&
+    a.maxX + gap > b.minX &&
+    a.minY - gap < b.maxY &&
+    a.maxY + gap > b.minY
+  );
+}
+
+function rectOverlapArea(a, b) {
+  const width = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+  if (width <= 0) return 0;
+  const height = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+  return height > 0 ? width * height : 0;
+}
+
+function canvasRectFits(rect) {
+  return (
+    rect.minX >= LABEL_EDGE_MARGIN &&
+    rect.minY >= LABEL_EDGE_MARGIN &&
+    rect.maxX <= VIEW_WIDTH - LABEL_EDGE_MARGIN &&
+    rect.maxY <= VIEW_HEIGHT - LABEL_EDGE_MARGIN
+  );
+}
+
+function outsideCanvasArea(rect) {
+  const insideWidth =
+    Math.max(0, Math.min(rect.maxX, VIEW_WIDTH) - Math.max(rect.minX, 0));
+  const insideHeight =
+    Math.max(0, Math.min(rect.maxY, VIEW_HEIGHT) - Math.max(rect.minY, 0));
+  const area = (rect.maxX - rect.minX) * (rect.maxY - rect.minY);
+  return area - insideWidth * insideHeight;
+}
+
+function shipPlateGeometry(fleet, kind, scale) {
+  const owner = fleet.owner === 0 || fleet.owner === 1 ? fleet.owner : null;
+  const shape = owner === null ? 'circle' : SIDE_SHAPES[owner];
+  const shipRadius =
+    kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
+  const plateRadius = Math.max(4.4, shipRadius * scale * 1.28);
+  const shapeRadius = shape === 'hexagon' ? plateRadius * 1.1 : plateRadius;
+  return { shape, shipRadius, shapeRadius };
+}
+
+function plateObstacle(fleet, kind, scale, x, y) {
+  const { shape, shapeRadius } = shipPlateGeometry(fleet, kind, scale);
+  const halfWidth =
+    shape === 'hexagon' ? shapeRadius * Math.cos(Math.PI / 6) : shapeRadius;
+  return rectFromCenter(x, y, halfWidth * 2, shapeRadius * 2);
+}
+
+function flightGlyphLayout(fleet, kind, center, scale) {
+  const glyphs = Math.min(Math.max(1, Math.floor(fleet.count)), FLIGHT_GLYPH_CAP);
+  const shipRadius =
+    kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
+  const spacing = Math.max(9.4, shipRadius * scale * 2.75);
+  const cols = glyphs === 1 ? 1 : 2;
+  const rows = Math.ceil(glyphs / cols);
+  const halfLength = ((rows - 1) * spacing) / 2;
+  const heading = Number.isFinite(fleet.angle) ? fleet.angle : 0;
+  const cos = Math.cos(heading);
+  const sin = Math.sin(heading);
+  const positions = [];
+  for (let i = 0; i < glyphs; i += 1) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const localX = halfLength - row * spacing;
+    const localY = (col - (cols - 1) / 2) * spacing;
+    positions.push({
+      x: center.x + localX * cos - localY * sin,
+      y: center.y + localX * sin + localY * cos,
+    });
+  }
+  return {
+    heading,
+    positions,
+    plateOuter: shipPlateGeometry(fleet, kind, scale).shapeRadius,
+    glyphSpread: Math.hypot(halfLength, ((cols - 1) / 2) * spacing),
+  };
+}
+
+function orbitGlyphPosition(planetId, lane, laneIndex, slot, center) {
+  const startAngle = -Math.PI / 2 + planetId * 0.73 + laneIndex * 0.47;
+  const angle = startAngle + (slot / lane.totalGlyphs) * TAU;
+  return {
+    x: center.x + Math.cos(angle) * lane.radius,
+    y: center.y + Math.sin(angle) * lane.radius,
+    rotation: angle + Math.PI / 2,
+  };
+}
+
+function labelCandidatePositions(label) {
+  const halfDiagonal = Math.hypot(label.width / 2, label.height / 2);
+  const nextClear = label.clearRadius + halfDiagonal + 6;
+  const ringDistances = [label.baseDistance];
+  let distance = Math.max(label.baseDistance + LABEL_FIRST_RING_STEP, nextClear);
+  for (let ring = 1; ring < LABEL_RINGS; ring += 1) {
+    ringDistances.push(distance);
+    distance += LABEL_RING_STEP + ring * LABEL_RING_GROWTH;
+  }
+
+  const angleStep = TAU / LABEL_DIRECTIONS;
+  const positions = [];
+  for (let ring = 0; ring < ringDistances.length; ring += 1) {
+    const ringDistance = ringDistances[ring];
+    for (const offset of LABEL_DIRECTION_OFFSETS) {
+      if (ring === 0 && offset === 0) {
+        positions.push({ x: label.preferred.x, y: label.preferred.y });
+        continue;
+      }
+      const angle = label.baseAngle + offset * angleStep;
+      positions.push({
+        x: label.anchor.x + Math.cos(angle) * ringDistance,
+        y: label.anchor.y + Math.sin(angle) * ringDistance,
+      });
+    }
+  }
+  return positions;
+}
+
+function labelFallbackScore(rect, obstacles) {
+  let score = canvasRectFits(rect) ? 0 : 1e9 + outsideCanvasArea(rect) * 1e6;
+  for (const obstacle of obstacles) {
+    score += rectOverlapArea(rect, obstacle);
+  }
+  return score;
+}
+
+function placeCountLabels(ctx, state, transform, orbitLayout) {
+  const obstacles = [];
+  const labels = [];
+
+  for (const planet of state.planets) {
+    const center = worldToCanvas(state, planet.x, planet.y);
+    const half = planet.radius * transform.scale + PLANET_RING_PAD;
+    obstacles.push(rectFromCenter(center.x, center.y, half * 2, half * 2));
+  }
+
+  for (const planet of state.planets) {
+    const layout = orbitLayout.get(planet.id);
+    if (!layout) continue;
+    const center = worldToCanvas(state, planet.x, planet.y);
+    let badgeSlot = 0;
+
+    for (let laneIndex = 0; laneIndex < layout.lanes.length; laneIndex += 1) {
+      const lane = layout.lanes[laneIndex];
+      let slot = 0;
+      for (let fleetIndex = 0; fleetIndex < lane.fleets.length; fleetIndex += 1) {
+        const fleet = lane.fleets[fleetIndex];
+        const kind = getShipKind(fleet.kind);
+        const glyphs = lane.allocations[fleetIndex];
+        for (let glyph = 0; glyph < glyphs; glyph += 1) {
+          const point = orbitGlyphPosition(planet.id, lane, laneIndex, slot, center);
+          obstacles.push(plateObstacle(fleet, kind, transform.scale, point.x, point.y));
+          slot += 1;
+        }
+
+        if (fleet.count > glyphs && fleet.owner !== planet.owner) {
+          const text = countText(fleet.count);
+          const width = pillWidthFor(ctx, text, FONT_BADGE_SMALL, 17, 6);
+          const clearRadius = Math.max(layout.extent, lane.radius + lane.plateOuter);
+          const baseAngle = ORBIT_BADGE_ANGLES[badgeSlot % ORBIT_BADGE_ANGLES.length];
+          const baseDistance = clearRadius + Math.hypot(width / 2, 17 / 2) + 6;
+          labels.push({
+            target: 'fleet',
+            fleetId: fleet.id,
+            sequence: labels.length,
+            text,
+            width,
+            height: 17,
+            paddingX: 6,
+            font: FONT_BADGE_SMALL,
+            accent: ownerColor(fleet.owner),
+            anchor: center,
+            preferred: {
+              x: center.x + Math.cos(baseAngle) * baseDistance,
+              y: center.y + Math.sin(baseAngle) * baseDistance,
+            },
+            baseAngle,
+            baseDistance,
+            clearRadius,
+          });
+          badgeSlot += 1;
+        }
+      }
+    }
+  }
+
+  for (const fleet of state.fleets || []) {
+    if (!fleet || !(fleet.count > 0) || fleet.planet !== null || fleet.target === null) {
+      continue;
+    }
+    const kind = getShipKind(fleet.kind);
+    const center = worldToCanvas(state, fleet.x, fleet.y);
+    const glyphLayout = flightGlyphLayout(fleet, kind, center, transform.scale);
+    for (const point of glyphLayout.positions) {
+      obstacles.push(plateObstacle(fleet, kind, transform.scale, point.x, point.y));
+    }
+
+    const text = countText(fleet.count);
+    const width = pillWidthFor(ctx, text, FONT_BADGE_SMALL, 17, 6);
+    const clearRadius = glyphLayout.glyphSpread + glyphLayout.plateOuter;
+    const baseAngle = glyphLayout.heading + Math.PI;
+    const baseDistance = clearRadius + Math.hypot(width / 2, 17 / 2) + 6;
+    labels.push({
+      target: 'fleet',
+      fleetId: fleet.id,
+      sequence: labels.length,
+      text,
+      width,
+      height: 17,
+      paddingX: 6,
+      font: FONT_BADGE_SMALL,
+      accent: ownerColor(fleet.owner),
+      anchor: center,
+      preferred: {
+        x: center.x + Math.cos(baseAngle) * baseDistance,
+        y: center.y + Math.sin(baseAngle) * baseDistance,
+      },
+      baseAngle,
+      baseDistance,
+      clearRadius,
+    });
+  }
+
+  for (const planet of state.planets) {
+    const center = worldToCanvas(state, planet.x, planet.y);
+    const radius = planet.radius * transform.scale;
+    const layout = orbitLayout.get(planet.id);
+    const hasOrbit = layout && layout.extent > 0;
+    const owner = planet.owner === 0 || planet.owner === 1 ? planet.owner : null;
+    const text = countText(planet.ships);
+    const width = pillWidthFor(ctx, text, FONT_BADGE, 20, 8);
+    const baseDistance = hasOrbit ? layout.extent + 14 : radius + 25;
+    const baseAngle = Math.PI / 2;
+    labels.push({
+      target: 'planet',
+      planetId: planet.id,
+      sequence: labels.length,
+      text,
+      width,
+      height: 20,
+      paddingX: 8,
+      font: FONT_BADGE,
+      accent: owner === null ? NEUTRAL : SIDE_COLORS[owner],
+      anchor: center,
+      preferred: {
+        x: center.x + Math.cos(baseAngle) * baseDistance,
+        y: center.y + Math.sin(baseAngle) * baseDistance,
+      },
+      baseAngle,
+      baseDistance,
+      clearRadius: hasOrbit
+        ? Math.max(layout.extent, radius + PLANET_RING_PAD)
+        : radius + PLANET_RING_PAD,
+    });
+  }
+
+  labels.sort((a, b) => {
+    if (a.target !== b.target) return a.target === 'planet' ? -1 : 1;
+    if (a.target === 'planet') return a.planetId - b.planetId;
+    return a.fleetId - b.fleetId || a.sequence - b.sequence;
+  });
+
+  const placements = { planets: new Map(), fleets: new Map() };
+  for (const label of labels) {
+    const candidates = labelCandidatePositions(label);
+    let chosen = candidates[0];
+    let bestScore = Infinity;
+    for (const candidate of candidates) {
+      const rect = rectFromCenter(candidate.x, candidate.y, label.width, label.height);
+      let fits = canvasRectFits(rect);
+      if (fits) {
+        for (const obstacle of obstacles) {
+          if (rectsOverlap(rect, obstacle, LABEL_GAP)) {
+            fits = false;
+            break;
+          }
+        }
+      }
+      if (fits) {
+        chosen = candidate;
+        break;
+      }
+      const score = labelFallbackScore(rect, obstacles);
+      if (score < bestScore) {
+        bestScore = score;
+        chosen = candidate;
+      }
+    }
+
+    const halfWidth = label.width / 2;
+    const halfHeight = label.height / 2;
+    const minX = LABEL_EDGE_MARGIN + halfWidth;
+    const maxX = VIEW_WIDTH - LABEL_EDGE_MARGIN - halfWidth;
+    const minY = LABEL_EDGE_MARGIN + halfHeight;
+    const maxY = VIEW_HEIGHT - LABEL_EDGE_MARGIN - halfHeight;
+    const x = maxX >= minX ? clamp(chosen.x, minX, maxX) : VIEW_WIDTH / 2;
+    const y = maxY >= minY ? clamp(chosen.y, minY, maxY) : VIEW_HEIGHT / 2;
+
+    const placed = { ...label, x, y };
+    obstacles.push(rectFromCenter(x, y, label.width, label.height));
+    if (label.target === 'planet') placements.planets.set(label.planetId, placed);
+    else placements.fleets.set(label.fleetId, placed);
+  }
+
+  return placements;
 }
 
 function drawBackground(ctx, state) {
@@ -784,33 +1077,14 @@ function drawCaptureWave(ctx, x, y, radius, progress, newOwner) {
   ctx.restore();
 }
 
-function drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform) {
+function drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform, labelLayout) {
   for (const planet of state.planets) {
     const center = worldToCanvas(state, planet.x, planet.y);
     const layout = orbitLayout.get(planet.id);
     if (!layout) continue;
 
-    const badgeFont = FONT_BADGE_SMALL;
-    const badgeHeight = 17;
-    const badgePaddingX = 6;
-    const orbitBadgeAngles = [
-      -Math.PI / 4,
-      (-3 * Math.PI) / 4,
-      -Math.PI / 2,
-      -Math.PI / 8,
-      (-7 * Math.PI) / 8,
-      (-3 * Math.PI) / 8,
-      (-5 * Math.PI) / 8,
-      Math.PI,
-      0,
-      Math.PI / 8,
-      (7 * Math.PI) / 8,
-      Math.PI / 2,
-    ];
-    let badgeSlot = 0;
     for (let laneIndex = 0; laneIndex < layout.lanes.length; laneIndex += 1) {
       const lane = layout.lanes[laneIndex];
-      const startAngle = -Math.PI / 2 + planet.id * 0.73 + laneIndex * 0.47;
       let slot = 0;
 
       for (let fleetIndex = 0; fleetIndex < lane.fleets.length; fleetIndex += 1) {
@@ -819,65 +1093,38 @@ function drawOrbitFleets(ctx, state, planetsById, orbitLayout, transform) {
         const kind = getShipKind(fleet.kind);
 
         for (let glyph = 0; glyph < glyphs; glyph += 1) {
-          const angle = startAngle + (slot / lane.totalGlyphs) * TAU;
-          const x = center.x + Math.cos(angle) * lane.radius;
-          const y = center.y + Math.sin(angle) * lane.radius;
+          const point = orbitGlyphPosition(planet.id, lane, laneIndex, slot, center);
           drawShipGlyph(
             ctx,
             fleet,
             kind,
             state,
-            x,
-            y,
-            angle + Math.PI / 2,
+            point.x,
+            point.y,
+            point.rotation,
             transform.scale,
           );
           slot += 1;
         }
 
         if (fleet.count > glyphs && fleet.owner !== planet.owner) {
-          const label = countText(fleet.count);
-          const badgeWidth = pillWidthFor(
-            ctx,
-            label,
-            badgeFont,
-            badgeHeight,
-            badgePaddingX,
-          );
-          const clearRadius = Math.max(
-            layout.extent,
-            lane.radius + lane.plateOuter,
-          );
-          const angles = [];
-          for (let i = 0; i < orbitBadgeAngles.length; i += 1) {
-            angles.push(orbitBadgeAngles[(badgeSlot + i) % orbitBadgeAngles.length]);
+          const badge = labelLayout.fleets.get(fleet.id);
+          if (badge) {
+            drawPill(ctx, badge.text, badge.x, badge.y, {
+              font: badge.font,
+              height: badge.height,
+              paddingX: badge.paddingX,
+              width: badge.width,
+              accent: badge.accent,
+            });
           }
-          const startAngle = orbitBadgeAngles[badgeSlot % orbitBadgeAngles.length];
-          for (let i = 1; i < 16; i += 1) {
-            angles.push(startAngle + (i * TAU) / 16);
-          }
-          const badge = positionBadgeClear(
-            center,
-            clearRadius,
-            badgeWidth,
-            badgeHeight,
-            angles,
-          );
-          drawPill(ctx, label, badge.x, badge.y, {
-            font: badgeFont,
-            height: badgeHeight,
-            paddingX: badgePaddingX,
-            width: badgeWidth,
-            accent: ownerColor(fleet.owner),
-          });
-          badgeSlot += 1;
         }
       }
     }
   }
 }
 
-function drawFlightFleets(ctx, state, transform) {
+function drawFlightFleets(ctx, state, transform, labelLayout) {
   const fleets = Array.isArray(state.fleets) ? state.fleets : [];
   for (const fleet of fleets) {
     if (!fleet || !(fleet.count > 0) || fleet.planet !== null || fleet.target === null) {
@@ -885,49 +1132,30 @@ function drawFlightFleets(ctx, state, transform) {
     }
     const kind = getShipKind(fleet.kind);
     const center = worldToCanvas(state, fleet.x, fleet.y);
-    const glyphs = Math.min(Math.max(1, Math.floor(fleet.count)), FLIGHT_GLYPH_CAP);
-    const spacing = Math.max(9.4, kind.stats.radius * transform.scale * 2.75);
-    const cols = glyphs === 1 ? 1 : 2;
-    const rows = Math.ceil(glyphs / cols);
-    const halfLength = ((rows - 1) * spacing) / 2;
-    const heading = Number.isFinite(fleet.angle) ? fleet.angle : 0;
-    const cos = Math.cos(heading);
-    const sin = Math.sin(heading);
-
-    for (let i = 0; i < glyphs; i += 1) {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const localX = halfLength - row * spacing;
-      const localY = (col - (cols - 1) / 2) * spacing;
-      const x = center.x + localX * cos - localY * sin;
-      const y = center.y + localX * sin + localY * cos;
-      drawShipGlyph(ctx, fleet, kind, state, x, y, heading, transform.scale);
+    const layout = flightGlyphLayout(fleet, kind, center, transform.scale);
+    for (const point of layout.positions) {
+      drawShipGlyph(
+        ctx,
+        fleet,
+        kind,
+        state,
+        point.x,
+        point.y,
+        layout.heading,
+        transform.scale,
+      );
     }
 
-    const badgeFont = FONT_BADGE_SMALL;
-    const badgeHeight = 17;
-    const badgePaddingX = 6;
-    const label = countText(fleet.count);
-    const badgeWidth = pillWidthFor(ctx, label, badgeFont, badgeHeight, badgePaddingX);
-    const shipRadius =
-      kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
-    const plateRadius = Math.max(4.4, shipRadius * transform.scale * 1.28);
-    const plateOuter = plateRadius * (fleet.owner === 1 ? 1.1 : 1);
-    const glyphSpread = Math.hypot(halfLength, ((cols - 1) / 2) * spacing);
-    const badge = positionBadgeClear(
-      center,
-      glyphSpread + plateOuter,
-      badgeWidth,
-      badgeHeight,
-      badgeAnglesAround(heading + Math.PI),
-    );
-    drawPill(ctx, label, badge.x, badge.y, {
-      font: badgeFont,
-      height: badgeHeight,
-      paddingX: badgePaddingX,
-      width: badgeWidth,
-      accent: ownerColor(fleet.owner),
-    });
+    const badge = labelLayout.fleets.get(fleet.id);
+    if (badge) {
+      drawPill(ctx, badge.text, badge.x, badge.y, {
+        font: badge.font,
+        height: badge.height,
+        paddingX: badge.paddingX,
+        width: badge.width,
+        accent: badge.accent,
+      });
+    }
   }
 }
 
@@ -935,15 +1163,11 @@ function drawShipGlyph(ctx, fleet, kind, state, x, y, rotation, scale) {
   const owner = fleet.owner === 0 || fleet.owner === 1 ? fleet.owner : null;
   const color = ownerColor(owner);
   const light = ownerLight(owner);
-  const shape = owner === null ? 'circle' : SIDE_SHAPES[owner];
-  const shipRadius =
-    kind.stats && Number.isFinite(kind.stats.radius) ? kind.stats.radius : 3;
-  const plateRadius = Math.max(4.4, shipRadius * scale * 1.28);
-  const plateShapeRadius = shape === 'hexagon' ? plateRadius * 1.1 : plateRadius;
+  const { shape, shipRadius, shapeRadius } = shipPlateGeometry(fleet, kind, scale);
 
   ctx.save();
   ctx.translate(x, y);
-  traceOwnerShape(ctx, shape, plateShapeRadius);
+  traceOwnerShape(ctx, shape, shapeRadius);
   ctx.fillStyle = SHIP_PLATE_FILL;
   ctx.fill();
   ctx.globalAlpha = 0.86;
