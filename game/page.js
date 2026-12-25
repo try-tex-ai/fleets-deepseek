@@ -1,0 +1,428 @@
+import { createMatch, step, winner, TICK_RATE, DT } from './rules/world.js';
+import { chooseOrders, autoOrders } from './rules/rival.js';
+import { draw, planetAt, VIEW_WIDTH, VIEW_HEIGHT } from './render.js';
+import {
+  applyHit,
+  canStartPointer,
+  createGesture,
+  resetGesture,
+  sampleSegment,
+  startGesture,
+  takeOrders,
+} from './gesture.js';
+import {
+  BACKGROUND,
+  OUTLINE,
+  SIDE_COLORS,
+  SIDE_COLORS_DARK,
+  SIDE_COLORS_LIGHT,
+  SIDE_NAMES,
+  SIDE_SHAPES,
+  TEXT,
+  TEXT_MUTED,
+} from './theme.js';
+
+const MAX_STEPS_PER_FRAME = 5;
+const MAX_FRAME_SECONDS = MAX_STEPS_PER_FRAME / TICK_RATE;
+const MAX_LABEL_SCALE = 2.5;
+const PREVENTED_GESTURES = [
+  'touchmove',
+  'contextmenu',
+  'gesturestart',
+  'gesturechange',
+  'gestureend',
+  'selectstart',
+  'dblclick',
+];
+
+function readSeed(raw) {
+  if (raw === null || raw.trim() === '') return 1;
+  const value = Number(raw);
+  return Number.isInteger(value) ? value : 1;
+}
+
+export function createPage({ document, window }) {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const startOverlay = document.getElementById('start-overlay');
+  const endOverlay = document.getElementById('end-overlay');
+  const endTitle = document.getElementById('end-title');
+  const endReason = document.getElementById('end-reason');
+  const playButton = document.getElementById('play');
+  const playAgainButton = document.getElementById('play-again');
+
+  const params = new URLSearchParams(window.location.search);
+  const hasScene = params.has('scene');
+  const stepMode = params.get('step') === '1';
+  const sceneMode = hasScene || stepMode;
+
+  const initialSeed = readSeed(params.get('seed'));
+  let nextNormalSeed = (initialSeed + 1) >>> 0;
+  let state = null;
+  let playerOrders = [];
+  let loopMode = null;
+  let frameHandle = null;
+  let lastFrameTime = null;
+  let accumulator = 0;
+  const view = createGesture();
+  view.labelScale = 1;
+
+  document.documentElement.style.setProperty('--background', BACKGROUND);
+  document.documentElement.style.setProperty('--text', TEXT);
+  document.documentElement.style.setProperty('--muted', TEXT_MUTED);
+  document.documentElement.style.setProperty('--outline', OUTLINE);
+  document.documentElement.style.setProperty('--side-0', SIDE_COLORS[0]);
+  document.documentElement.style.setProperty('--side-0-light', SIDE_COLORS_LIGHT[0]);
+  document.documentElement.style.setProperty('--side-0-dark', SIDE_COLORS_DARK[0]);
+
+  for (let side = 0; side < 2; side += 1) {
+    for (const swatch of document.querySelectorAll(`[data-side="${side}"]`)) {
+      swatch.style.backgroundColor = SIDE_COLORS[side];
+      swatch.classList.add(`shape-${SIDE_SHAPES[side]}`);
+      swatch.setAttribute('aria-hidden', 'true');
+    }
+    for (const label of document.querySelectorAll(`[data-side-label="${side}"]`)) {
+      label.textContent = SIDE_NAMES[side];
+    }
+  }
+
+  function labelScaleForCanvas() {
+    if (typeof canvas.getBoundingClientRect !== 'function') return 1;
+    const rect = canvas.getBoundingClientRect();
+    const width = rect && Number.isFinite(rect.width) ? rect.width : 0;
+    if (width <= 0) return 1;
+    return Math.min(MAX_LABEL_SCALE, Math.max(1, VIEW_WIDTH / width));
+  }
+
+  function drawNow() {
+    view.labelScale = labelScaleForCanvas();
+    if (state) draw(ctx, state, view);
+  }
+
+  function resetView() {
+    const pointerId = view.pointerId;
+    resetGesture(view);
+    canvas.classList.remove('is-dragging');
+    if (pointerId !== null && typeof canvas.releasePointerCapture === 'function') {
+      try {
+        canvas.releasePointerCapture(pointerId);
+      } catch {
+        // The pointer may already be released or never captured.
+      }
+    }
+  }
+
+  function stopClock() {
+    loopMode = null;
+    if (frameHandle !== null) window.cancelAnimationFrame(frameHandle);
+    frameHandle = null;
+    lastFrameTime = null;
+    accumulator = 0;
+  }
+
+  function startClock(mode) {
+    stopClock();
+    loopMode = mode;
+    frameHandle = window.requestAnimationFrame(clockFrame);
+  }
+
+  function runPlayerTick() {
+    const pending = playerOrders;
+    playerOrders = [];
+    step(state, [...pending, ...chooseOrders(state, 1)]);
+  }
+
+  function clockFrame(now) {
+    if (loopMode === null) return;
+    if (lastFrameTime === null) lastFrameTime = now;
+    const elapsed = Math.min(
+      Math.max(0, (now - lastFrameTime) / 1000),
+      MAX_FRAME_SECONDS,
+    );
+    lastFrameTime = now;
+    accumulator += elapsed;
+
+    let steps = 0;
+    while (accumulator >= DT && steps < MAX_STEPS_PER_FRAME) {
+      accumulator -= DT;
+      steps += 1;
+      if (loopMode === 'player') {
+        runPlayerTick();
+      } else {
+        step(state, autoOrders(state));
+        if (window.fleets) window.fleets.tick = state.tick;
+      }
+      if (winner(state)) break;
+    }
+
+    const result = winner(state);
+    if (result) {
+      if (loopMode === 'player') {
+        finishMatch(result);
+      } else {
+        drawNow();
+        stopClock();
+      }
+      return;
+    }
+
+    drawNow();
+    frameHandle = window.requestAnimationFrame(clockFrame);
+  }
+
+  function describeResult(result) {
+    const why = typeof result.why === 'string' ? result.why.trim() : '';
+    if (result.side === 1 && /rival/i.test(why)) {
+      return 'You have no planets or ships left.';
+    }
+    if (!why) {
+      return result.side === 0
+        ? 'The rival has no planets or ships left.'
+        : 'You have no planets or ships left.';
+    }
+    const sentence = why.charAt(0).toUpperCase() + why.slice(1);
+    return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+  }
+
+  function showEnd(result) {
+    const won = result.side === 0;
+    endTitle.textContent = won ? 'You won' : 'The rival won';
+    endTitle.style.color = SIDE_COLORS_LIGHT[result.side];
+    endReason.textContent = describeResult(result);
+    endOverlay.hidden = false;
+    playAgainButton.focus({ preventScroll: true });
+  }
+
+  function finishMatch(result) {
+    stopClock();
+    playerOrders = [];
+    resetView();
+    drawNow();
+    showEnd(result);
+  }
+
+  function startNormalMatch() {
+    if (startOverlay.hidden && endOverlay.hidden) return;
+    stopClock();
+    const seed = nextNormalSeed;
+    nextNormalSeed = (nextNormalSeed + 1) >>> 0;
+    state = createMatch({ seed });
+    playerOrders = [];
+    resetView();
+    startOverlay.hidden = true;
+    endOverlay.hidden = true;
+    drawNow();
+    startClock('player');
+  }
+
+  function eventPoint(event) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: (event.clientX - rect.left) * (VIEW_WIDTH / rect.width),
+      y: (event.clientY - rect.top) * (VIEW_HEIGHT / rect.height),
+    };
+  }
+
+  function planetForId(id) {
+    if (!state || id === null || id === undefined) return null;
+    return state.planets.find((planet) => planet.id === id) || null;
+  }
+
+  function isOwned(hit) {
+    const planet = planetForId(hit);
+    return Boolean(planet && planet.owner === 0);
+  }
+
+  function hitAt(x, y, touch) {
+    return planetAt(state, x, y, { touch });
+  }
+
+  function trackPoint(point, touch) {
+    let hit = null;
+    if (touch) {
+      for (const sample of sampleSegment(view.pointer, point)) {
+        hit = hitAt(sample.x, sample.y, true);
+        applyHit(view, hit, isOwned(hit));
+      }
+    } else {
+      hit = hitAt(point.x, point.y, false);
+      applyHit(view, hit, isOwned(hit));
+    }
+    view.pointer = point;
+    view.target = hit;
+    return hit;
+  }
+
+  function queueOrders(target, sources) {
+    if (!planetForId(target)) return;
+    for (const sourceId of sources) {
+      if (sourceId === target) continue;
+      const source = planetForId(sourceId);
+      if (!source || source.owner !== 0) continue;
+      playerOrders.push({ from: sourceId, to: target });
+    }
+  }
+
+  function cancelDrag() {
+    if (!view.dragging) return;
+    resetView();
+    drawNow();
+  }
+
+  function onPointerDown(event) {
+    if (loopMode !== 'player') return;
+    if (view.dragging) {
+      if (event.pointerId !== view.pointerId) {
+        cancelDrag();
+      }
+      return;
+    }
+    if (!canStartPointer(event)) return;
+    const point = eventPoint(event);
+    if (!point) return;
+    const pointerType = event.pointerType === 'touch' ? 'touch' : 'mouse';
+    const hit = hitAt(point.x, point.y, pointerType === 'touch');
+    if (!isOwned(hit)) return;
+
+    event.preventDefault();
+    startGesture(view, { pointerId: event.pointerId, pointerType, hit, point });
+    canvas.classList.add('is-dragging');
+    if (typeof canvas.setPointerCapture === 'function') {
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic events and older engines may not have a capturable pointer.
+      }
+    }
+    drawNow();
+  }
+
+  function onPointerMove(event) {
+    if (!view.dragging || loopMode !== 'player') return;
+    if (event.pointerId !== view.pointerId) return;
+    const point = eventPoint(event);
+    if (!point) return;
+    trackPoint(point, view.touch);
+    drawNow();
+  }
+
+  function onPointerUp(event) {
+    if (!view.dragging || loopMode !== 'player') return;
+    if (event.pointerId !== view.pointerId) return;
+    const point = eventPoint(event);
+    if (point) {
+      trackPoint(point, view.touch);
+    } else {
+      applyHit(view, null, false);
+      view.target = null;
+    }
+    const orders = takeOrders(view);
+    resetView();
+    if (orders.target !== null) {
+      queueOrders(orders.target, orders.sources);
+    }
+    drawNow();
+  }
+
+  function onPointerCancel(event) {
+    if (!view.dragging || event.pointerId !== view.pointerId) return;
+    cancelDrag();
+  }
+
+  function onLostPointerCapture(event) {
+    if (!view.dragging || event.pointerId !== view.pointerId) return;
+    cancelDrag();
+  }
+
+  function onWindowBlur() {
+    if (!view.dragging) return;
+    cancelDrag();
+  }
+
+  function onVisibilityChange() {
+    if (!view.dragging) return;
+    if (document.hidden || document.visibilityState === 'hidden') {
+      cancelDrag();
+    }
+  }
+
+  function preventDuringMatch(event) {
+    if (loopMode !== 'player') return;
+    event.preventDefault();
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('lostpointercapture', onLostPointerCapture);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
+  window.addEventListener('lostpointercapture', onLostPointerCapture);
+  window.addEventListener('blur', onWindowBlur);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  for (const type of PREVENTED_GESTURES) {
+    window.addEventListener(type, preventDuringMatch, { passive: false });
+  }
+  playButton.addEventListener('click', startNormalMatch);
+  playAgainButton.addEventListener('click', startNormalMatch);
+
+  window.addEventListener('keydown', (event) => {
+    if (sceneMode || event.repeat || startOverlay.hidden) return;
+    if (event.key === 'Enter' || event.key === ' ' || event.code === 'Space') {
+      event.preventDefault();
+      startNormalMatch();
+    }
+  });
+
+  if (sceneMode) {
+    startOverlay.hidden = true;
+    endOverlay.hidden = true;
+    state = createMatch({ seed: initialSeed });
+    resetView();
+    drawNow();
+
+    const fleets = {
+      ready: true,
+      tick: state.tick,
+      advance(n) {
+        stopClock();
+        const count = Number.isFinite(Number(n))
+          ? Math.max(0, Math.floor(Number(n)))
+          : 0;
+        for (let i = 0; i < count; i += 1) {
+          step(state, autoOrders(state));
+        }
+        drawNow();
+        fleets.tick = state.tick;
+        return state.tick;
+      },
+    };
+    window.fleets = fleets;
+
+    if (hasScene && !stepMode) startClock('demo');
+  } else {
+    startOverlay.hidden = false;
+    endOverlay.hidden = true;
+    state = createMatch({ seed: initialSeed });
+    resetView();
+    drawNow();
+  }
+
+  return {
+    get state() {
+      return state;
+    },
+    get tick() {
+      return state ? state.tick : 0;
+    },
+    get view() {
+      return view;
+    },
+    get loopMode() {
+      return loopMode;
+    },
+    get dragging() {
+      return view.dragging;
+    },
+  };
+}
