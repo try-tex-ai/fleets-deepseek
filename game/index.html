@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Fleets</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <main class="stage">
+      <canvas id="game" width="1280" height="720" aria-label="Fleets board"></canvas>
+
+      <section id="start-overlay" class="overlay" aria-labelledby="start-title" hidden>
+        <div class="panel">
+          <h1 id="start-title">Fleets</h1>
+          <p class="tagline">Drag from your planets to another planet to send ships.</p>
+          <div class="legend" aria-label="Sides">
+            <span class="legend-item">
+              <span class="side-swatch" data-side="0"></span>
+              <span data-side-label="0">You</span>
+            </span>
+            <span class="legend-item">
+              <span class="side-swatch" data-side="1"></span>
+              <span data-side-label="1">Rival</span>
+            </span>
+          </div>
+          <button id="play" class="button" type="button">Play</button>
+        </div>
+      </section>
+
+      <section id="end-overlay" class="overlay" aria-labelledby="end-title" aria-live="polite" hidden>
+        <div class="panel">
+          <h1 id="end-title" class="end-title">You won</h1>
+          <p id="end-reason" class="reason"></p>
+          <div class="legend" aria-label="Sides">
+            <span class="legend-item">
+              <span class="side-swatch" data-side="0"></span>
+              <span data-side-label="0">You</span>
+            </span>
+            <span class="legend-item">
+              <span class="side-swatch" data-side="1"></span>
+              <span data-side-label="1">Rival</span>
+            </span>
+          </div>
+          <button id="play-again" class="button" type="button">Play again</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
