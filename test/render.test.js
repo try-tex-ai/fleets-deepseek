@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createMatch, step } from '../game/rules/world.js';
+import { createMatch, step, winner } from '../game/rules/world.js';
+import { autoOrders } from '../game/rules/rival.js';
 import {
   VIEW_WIDTH,
   VIEW_HEIGHT,
@@ -300,6 +301,52 @@ class GeometryContext2D extends FakeContext2D {
   }
 }
 
+function shapesOverlap(a, b) {
+  return a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
+}
+
+function describeShape(shape) {
+  return `x ${shape.minX.toFixed(1)}-${shape.maxX.toFixed(1)}, y ${shape.minY.toFixed(1)}-${shape.maxY.toFixed(1)}`;
+}
+
+function assertCountLabelsClear(ctx, where) {
+  const labels = ctx.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === BADGE_FILL,
+  );
+  const plates = ctx.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === SHIP_PLATE_FILL,
+  );
+
+  assert.ok(labels.length > 0, `${where}: expected count labels to be drawn`);
+
+  for (let i = 0; i < labels.length; i += 1) {
+    for (let j = i + 1; j < labels.length; j += 1) {
+      if (shapesOverlap(labels[i], labels[j])) {
+        assert.fail(
+          `${where}: count labels overlap: ${describeShape(labels[i])} and ${describeShape(labels[j])}`,
+        );
+      }
+    }
+  }
+
+  for (const label of labels) {
+    for (const plate of plates) {
+      if (shapesOverlap(label, plate)) {
+        assert.fail(
+          `${where}: count label overlaps a ship plate: ${describeShape(label)} and ${describeShape(plate)}`,
+        );
+      }
+    }
+    assert.ok(
+      label.minX >= 0 &&
+        label.minY >= 0 &&
+        label.maxX <= VIEW_WIDTH &&
+        label.maxY <= VIEW_HEIGHT,
+      `${where}: count label leaves the canvas: ${describeShape(label)}`,
+    );
+  }
+}
+
 test('theme names both sides and separates ownership by colour and shape', () => {
   assert.deepEqual(SIDE_NAMES, ['You', 'Rival']);
   assert.equal(SIDE_SHAPES.length, 2);
@@ -488,6 +535,45 @@ test('a capped attacker badge stays clear of every outer orbital glyph', () => {
       );
     }
   }
+});
+
+test('count labels stay collision-free during rival-vs-rival matches', () => {
+  const requiredTicks = [150, 1994, 2376];
+  const required = new Set(requiredTicks);
+  const reachedBySeed = new Map();
+
+  for (const seed of [1, 2, 3]) {
+    const state = createMatch({ seed });
+    const reached = new Set();
+
+    for (let i = 0; i < 6000 && !winner(state); i += 1) {
+      step(state, autoOrders(state));
+      const tick = state.tick;
+      if (tick % 50 === 0 || required.has(tick) || winner(state)) {
+        const ctx = new GeometryContext2D();
+        draw(ctx, state);
+        assertCountLabelsClear(ctx, `seed ${seed}, tick ${tick}`);
+        reached.add(tick);
+      }
+    }
+
+    reachedBySeed.set(seed, reached);
+  }
+
+  for (const tick of requiredTicks) {
+    assert.ok(
+      reachedBySeed.get(1).has(tick),
+      `seed 1 reaches reported collision tick ${tick}`,
+    );
+  }
+
+  const orbitState = createMatch({ seed: 1 });
+  for (let i = 0; i < 3600; i += 1) step(orbitState, []);
+  step(orbitState, [{ from: 0, to: 5 }]);
+  while (orbitState.tick < 3924) step(orbitState, []);
+  const orbitCtx = new GeometryContext2D();
+  draw(orbitCtx, orbitState);
+  assertCountLabelsClear(orbitCtx, 'the 32-ship orbit case');
 });
 
 test('renderer and theme use no wall clock, unseeded randomness or browser globals', () => {
