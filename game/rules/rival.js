@@ -78,7 +78,9 @@ export function chooseOrders(state, side) {
         list.push({ fleet, power });
         if (planetOwners.get(fleet.planet) !== side) ownCommittedTargets.add(fleet.planet);
       } else {
-        hostileThreat.set(fleet.planet, (hostileThreat.get(fleet.planet) || 0) + power);
+        if (planetOwners.get(fleet.planet) === side) {
+          hostileThreat.set(fleet.planet, (hostileThreat.get(fleet.planet) || 0) + power);
+        }
       }
     } else if (fleet.target !== null) {
       if (fleet.owner === side) {
@@ -233,7 +235,7 @@ export function chooseOrders(state, side) {
       const need = defenders + Math.ceil(target.defense / 20) + ATTACK_SAFETY;
       const score = need + nearest.dist * 0.01;
       if (!best || score < best.score) {
-        best = { target, need, score, rally: nearest.planet, dist: nearest.dist };
+        best = { target, need, score, rally: nearest.planet };
       }
     }
 
