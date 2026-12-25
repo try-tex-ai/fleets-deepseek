@@ -69,9 +69,9 @@ const SHOT_TICKS = 12;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 const ORBIT_RINGS = [
-  { gap: 12, speed: 0.62, squash: 0.64, tilt: -0.22, phase: 0.35 },
-  { gap: 22, speed: 0.54, squash: 0.8, tilt: 0.05, phase: 2.1 },
-  { gap: 32, speed: 0.46, squash: 0.93, tilt: 0.22, phase: 3.7 },
+  { gap: 12, speed: 0.62, squash: 0.6, tilt: -0.22, phase: 0.35 },
+  { gap: 22, speed: 0.54, squash: 0.78, tilt: 0.05, phase: 2.1 },
+  { gap: 32, speed: 0.46, squash: 0.92, tilt: 0.22, phase: 3.7 },
 ];
 
 function clamp(value, min, max) {
@@ -172,11 +172,11 @@ function ringPlaneRadius(planet, ringIndex, x, y) {
 function formationPoint(seed, bodyId, fleetId, heading, anchorX, anchorY, rank) {
   const phase = hashUnit(seed, fleetId, 19) * TAU;
   const theta = phase + rank * GOLDEN_ANGLE;
-  const radius = 6.0 * Math.sqrt(rank + 0.7);
-  const jitterAlong = (hashUnit(seed, bodyId, 41) - 0.5) * 2.2;
-  const jitterSide = (hashUnit(seed, bodyId, 53) - 0.5) * 2.2;
-  const along = -10 - (0.35 + 0.65 * (0.5 + 0.5 * Math.cos(theta))) * radius * 0.8 + jitterAlong;
-  const side = Math.sin(theta) * radius * 1.25 + jitterSide;
+  const radius = 7.4 * Math.sqrt(rank + 0.7);
+  const jitterAlong = (hashUnit(seed, bodyId, 41) - 0.5) * 2.6;
+  const jitterSide = (hashUnit(seed, bodyId, 53) - 0.5) * 2.6;
+  const along = -11 - (0.35 + 0.65 * (0.5 + 0.5 * Math.cos(theta))) * radius * 0.8 + jitterAlong;
+  const side = Math.sin(theta) * radius * 1.32 + jitterSide;
   const fx = Math.cos(heading);
   const fy = Math.sin(heading);
   return {
