@@ -1,0 +1,54 @@
+# Publishes the game. Moving `live` to a commit of main releases it, at the
+# same address every time.
+name: Release
+
+on:
+  push:
+    branches: [live]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Only what is on main
+        run: |
+          # All of main and nothing else: the pictures branch is large.
+          git fetch -q --depth=2147483647 origin +refs/heads/main:refs/remotes/origin/main "$GITHUB_SHA"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::live is at a commit that is not on main. Move it to one that is."
+            exit 1
+          fi
+          if [ ! -f game/index.html ]; then
+            echo "::error::There is no game/index.html to publish yet."
+            exit 1
+          fi
+          printf '%s\n' "$GITHUB_SHA" > game/version.txt
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: game
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write # how Pages knows the upload is this workflow's
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

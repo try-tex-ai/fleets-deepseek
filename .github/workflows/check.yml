@@ -1,0 +1,264 @@
+# Checks a change: the tests, then pictures of each scene before and after.
+#
+# These jobs run code that anyone's pull request may have written. They get
+# a read-only token, no secrets and no cache, and they post nothing: what
+# they leave behind is one artifact, which post-pictures.yml reads as
+# untrusted.
+name: Check
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  # A newer push to a pull request stops the older run. Each commit on main
+  # keeps its own, since a release needs that commit's checks.
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    # A run on main has names of its own, and `live` asks for those: a pull
+    # request's passing commit is not one to release.
+    name: ${{ github.event_name == 'push' && 'tests on main' || 'tests' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # and the commit of main this adds to
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: npm test
+        shell: bash # with pipefail
+        # Until main has a package.json there is nothing to run. After that,
+        # a change that removes it fails. The end of a failure is also an
+        # annotation: an agent's sandbox cannot download logs.
+        run: |
+          if [ -f package.json ] || git cat-file -e HEAD^1:package.json 2>/dev/null; then
+            npm test 2>&1 | tee "$RUNNER_TEMP/said" || {
+              said=$(tail -c 3000 "$RUNNER_TEMP/said" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              printf '\n::error title=npm test::%s\n' "$said"
+              exit 1
+            }
+          else
+            echo "No tests yet: there is no package.json."
+          fi
+
+  pictures:
+    name: ${{ github.event_name == 'push' && 'pictures on main' || 'pictures' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # A pull request's own checkout is its branch merged into main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: after
+      # Main's copy gives the pictures to compare with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          path: before
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Write the script that takes them
+        # It is here, not in a file of its own, so that no agent can change
+        # or break it. It serves <checkout>/game, opens each scene of
+        # <checkout>/scenes.json in step mode (CHECKS.md) and saves
+        # <out>/<scene>.png. With no game or no scenes it saves nothing and
+        # succeeds. A scene that throws, or is not ready in time, fails the
+        # run after the others are taken. It has no dependencies: Node's own
+        # WebSocket speaks to Chrome.
+        run: |
+          cat > "$RUNNER_TEMP/pictures.mjs" <<'END_OF_SCRIPT'
+          import { spawn } from 'node:child_process';
+          import { createServer } from 'node:http';
+          import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { extname, join, resolve, sep } from 'node:path';
+
+          const WIDTH = 1280, HEIGHT = 720, MAX_SCENES = 12, MAX_TICKS = 100_000;
+          const READY_MS = Number(process.env.READY_MS || 15_000);
+          const TYPES = {
+            '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+            '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
+            '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.woff2': 'font/woff2',
+          };
+
+          const [checkout, out] = process.argv.slice(2);
+          if (!checkout || !out) { console.error('usage: node pictures.mjs <checkout> <out>'); process.exit(2); }
+
+          const listed = join(checkout, 'scenes.json');
+          if (!existsSync(listed) || !existsSync(join(checkout, 'game', 'index.html'))) {
+            console.log('No scenes yet: this needs scenes.json and game/index.html.');
+            process.exit(0);
+          }
+          let scenes, problem;
+          try { scenes = JSON.parse(readFileSync(listed, 'utf8')); problem = wrong(scenes); } catch { problem = 'it is not JSON'; }
+          if (problem) { console.log(`::error title=scenes.json::${problem}`); process.exit(1); }
+          if (!scenes.length) { console.log('No scenes yet: scenes.json is empty.'); process.exit(0); }
+
+          function wrong(all) {
+            if (!Array.isArray(all)) return 'it must be a list';
+            if (all.length > MAX_SCENES) return `it lists ${all.length} scenes, and ${MAX_SCENES} is the most`;
+            const seen = new Set();
+            for (const s of all) {
+              if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(s?.name ?? '')) return `${JSON.stringify(s?.name)} is not a name of lowercase letters, digits and dashes`;
+              if (seen.has(s.name)) return `${s.name} is listed twice`;
+              seen.add(s.name);
+              if (!Number.isSafeInteger(s.seed)) return `${s.name} needs a whole number as its seed`;
+              if (!Number.isSafeInteger(s.ticks) || s.ticks < 0 || s.ticks > MAX_TICKS) return `${s.name} needs ticks from 0 to ${MAX_TICKS}`;
+            }
+            return null;
+          }
+
+          const root = realpathSync(join(checkout, 'game'));
+          const server = createServer((req, res) => {
+            let path;
+            try {
+              path = resolve(root, '.' + decodeURIComponent(new URL(req.url, 'http://x').pathname));
+              if (path === root) path = join(root, 'index.html');
+              path = realpathSync(path);
+              if (!path.startsWith(root + sep)) throw new Error('outside');
+              const body = readFileSync(path);
+              res.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+              res.end(body);
+            } catch { res.writeHead(404).end(); }
+          });
+          await new Promise((done) => server.listen(0, '127.0.0.1', done));
+          const origin = `http://127.0.0.1:${server.address().port}`;
+
+          const profile = mkdtempSync(join(tmpdir(), 'pictures-'));
+          const chrome = spawn(process.env.CHROME || 'google-chrome', [
+            '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+            '--no-default-browser-check', '--disable-background-networking', '--disable-gpu', '--hide-scrollbars', '--mute-audio',
+            '--force-device-scale-factor=1', '--force-color-profile=srgb', '--font-render-hinting=none',
+            `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
+          ], { stdio: ['ignore', 'ignore', 'pipe'] });
+
+          const address = await new Promise((done, fail) => {
+            let said = '';
+            const late = setTimeout(() => fail(new Error(`Chrome did not start: ${said}`)), 30_000);
+            chrome.on('error', fail);
+            chrome.on('exit', (code) => fail(new Error(`Chrome stopped (${code}): ${said}`)));
+            chrome.stderr.on('data', (d) => {
+              if (said.length < 100_000) said += d;
+              const m = said.match(/DevTools listening on (ws:\S+)/);
+              if (m) { clearTimeout(late); done(m[1]); }
+            });
+          });
+
+          const socket = new WebSocket(address);
+          await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error('Chrome refused the connection')); });
+          let last = 0;
+          const waiting = new Map();
+          const listeners = new Map();
+          socket.onmessage = ({ data }) => {
+            const m = JSON.parse(data);
+            if (m.id) {
+              const { done, fail } = waiting.get(m.id) ?? {};
+              waiting.delete(m.id);
+              if (m.error) fail?.(new Error(m.error.message)); else done?.(m.result);
+            } else listeners.get(m.sessionId)?.(m);
+          };
+          const send = (method, params = {}, sessionId) => new Promise((done, fail) => {
+            waiting.set(++last, { done, fail });
+            socket.send(JSON.stringify({ id: last, method, params, sessionId }));
+          });
+          const within = (ms, what, promise) => {
+            let timer;
+            const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(what)), ms); });
+            return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+          };
+
+          async function take({ name, seed, ticks }) {
+            // Its own context: no storage carries from one scene to the next.
+            const { browserContextId } = await send('Target.createBrowserContext');
+            try {
+              const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+              const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+              const cmd = (method, params) => send(method, params, sessionId);
+              const errors = [];
+              listeners.set(sessionId, (m) => {
+                if (m.method === 'Runtime.exceptionThrown') {
+                  const d = m.params.exceptionDetails;
+                  errors.push(d.exception?.description ?? d.text);
+                }
+              });
+              await cmd('Runtime.enable');
+              await cmd('Page.enable');
+              await cmd('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+              const run = async (expression) => {
+                const r = await cmd('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+                if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+                return r.result.value;
+              };
+              await cmd('Page.navigate', { url: `${origin}/?scene=${name}&seed=${seed}&step=1` });
+              const until = Date.now() + READY_MS;
+              while (!(await run('location.href !== "about:blank" && document.readyState === "complete" && window.fleets?.ready === true'))) {
+                if (errors.length) throw new Error(errors[0]);
+                if (Date.now() > until) throw new Error(`window.fleets.ready was not true after ${READY_MS / 1000} s`);
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              await run('document.fonts.ready.then(() => true)');
+              await run(`Promise.resolve(window.fleets.advance(${ticks})).then(() => true)`);
+              if (errors.length) throw new Error(errors[0]);
+              const { data } = await cmd('Page.captureScreenshot', { format: 'png' });
+              writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'));
+            } finally {
+              await send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+            }
+          }
+
+          let failed = 0;
+          mkdirSync(out, { recursive: true });
+          for (const scene of scenes) {
+            try {
+              await within(READY_MS * 3, 'it took too long', take(scene));
+              console.log(`${scene.name}: taken`);
+            } catch (e) {
+              failed++;
+              // One line, so a page's words cannot start a line of their own here.
+              const why = JSON.stringify(String(e.message)).slice(0, 1500).replaceAll('%', '%25');
+              console.log(`::error title=Scene ${scene.name}::${why}`);
+            }
+          }
+          chrome.removeAllListeners('exit');
+          const gone = new Promise((done) => (chrome.exitCode ?? chrome.signalCode) === null ? chrome.once('exit', done) : done());
+          send('Browser.close').catch(() => {});
+          await within(5000, 'Chrome did not close', gone).catch(() => chrome.kill('SIGKILL'));
+          server.close();
+          // Chrome's helpers may outlive it and still write here. A folder left in
+          // the temporary directory says nothing about the pictures.
+          try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch {}
+          process.exit(failed ? 1 : 0);
+          END_OF_SCRIPT
+      - name: Main's scenes
+        if: github.event_name == 'pull_request'
+        # Main's own trouble is not this change's, so it fails nothing here.
+        run: node "$RUNNER_TEMP/pictures.mjs" before pictures/before || echo "::warning::Main has a scene that does not draw."
+      - name: This change's scenes
+        run: node "$RUNNER_TEMP/pictures.mjs" after pictures/after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Also when a scene failed: the others still help.
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 7

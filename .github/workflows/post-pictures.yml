@@ -1,0 +1,180 @@
+# Shows a change's pictures on its pull request.
+#
+# This runs with write access after Check, from main's copy of this file.
+# So it checks out nothing and runs nothing from the repository: agents can
+# change every file here except the workflows, and a script of ours outside
+# this file would be one they could edit. The artifact is data that a
+# stranger's code may have made. Only files with an expected name, size and
+# PNG header are taken from it, without unpacking it, and no text from it
+# is shown except scene names that match the pattern below.
+name: Post pictures
+
+on:
+  # zizmor: ignore[dangerous-triggers] runs no code from the change; see above
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    # Never for a fork, even once its checks were approved.
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # read the artifact
+      contents: write # push to the pictures branch
+      pull-requests: write # comment on the pull request
+    steps:
+      - name: Post
+        shell: python3 -I {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PULLS: ${{ toJSON(github.event.workflow_run.pull_requests.*.number) }}
+        run: |
+          import io, json, os, re, struct, subprocess, sys, tempfile, time, zipfile
+
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          SERVER = os.environ["GITHUB_SERVER_URL"]
+          SHA = os.environ["HEAD_SHA"]
+          NAME = re.compile(r"(before|after)/([a-z0-9][a-z0-9-]{0,39})\.png")
+          MAX_ZIP, MAX_PNG, MAX_FILES, MAX_SIDE = 30_000_000, 2_000_000, 24, 2000
+          MARK = "<!-- pictures -->"
+
+          def gh(*args, body=None):
+              sent = None if body is None else json.dumps(body).encode()
+              extra = [] if body is None else ["--input", "-"]
+              return subprocess.run(["gh", "api", *args, *extra], input=sent, check=True, stdout=subprocess.PIPE).stdout
+
+          def is_png(data):
+              if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR" or len(data) < 33:
+                  return False
+              return all(0 < side <= MAX_SIDE for side in struct.unpack(">II", data[16:24]))
+
+          # Which pull request: from GitHub's event, never from the artifact,
+          # and only while this commit is still its newest.
+          if not re.fullmatch(r"[0-9a-f]{40}", SHA):
+              sys.exit("not a commit id")
+          pull = None
+          if os.environ["EVENT"] == "pull_request":
+              for number in json.loads(os.environ["PULLS"]):
+                  found = json.loads(gh(f"repos/{REPO}/pulls/{int(number)}"))
+                  if found["state"] == "open" and found["head"]["sha"] == SHA and found["base"]["ref"] == "main":
+                      pull = int(number)
+              if pull is None:
+                  print("No open pull request has this commit as its newest.")
+                  sys.exit()
+          elif json.loads(gh(f"repos/{REPO}/git/ref/heads/main"))["object"]["sha"] != SHA:
+              print("Main has moved on.")
+              sys.exit()
+          folder = "main" if pull is None else f"pr/{pull}"
+
+          pictures = {}
+          run = int(os.environ["RUN_ID"])
+          listed = json.loads(gh(f"repos/{REPO}/actions/runs/{run}/artifacts?name=pictures"))["artifacts"]
+          if listed:
+              newest = max(listed, key=lambda a: a["id"])
+              if newest["size_in_bytes"] > MAX_ZIP:
+                  sys.exit("the pictures are too large")
+              packed = gh(f"repos/{REPO}/actions/artifacts/{int(newest['id'])}/zip")
+              with zipfile.ZipFile(io.BytesIO(packed)) as z:
+                  for entry in z.infolist():
+                      known = NAME.fullmatch(entry.filename)
+                      if not known or len(pictures) >= MAX_FILES:
+                          print("skipped a file")
+                          continue
+                      with z.open(entry) as f:
+                          data = f.read(MAX_PNG + 1)
+                      if len(data) > MAX_PNG or not is_png(data):
+                          print("skipped a file")
+                          continue
+                      pictures[known.groups()] = data
+
+          # The pictures branch: this change's folder, replaced. Agents can push
+          # to that branch, so nothing from it is ever written to disk here: the
+          # new tree is made in git's index, which keeps only files with the
+          # names and kind this job makes.
+          OURS = re.compile(rb"(main|pr/([0-9]{1,9}))/(commit|(before|after)/[a-z0-9][a-z0-9-]{0,39}\.png)")
+          still_open = json.loads(gh(f"repos/{REPO}/pulls?state=open&per_page=100"))
+          keep = None if len(still_open) == 100 else {str(p["number"]).encode() for p in still_open}
+
+          def git(*args, sent=None, check=True):
+              return subprocess.run(
+                  ["git", "-C", work, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+                   "-c", "user.name=github-actions[bot]",
+                   "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args],
+                  input=sent, check=check, stdout=subprocess.PIPE)
+
+          def line(*args, sent=None):
+              return git(*args, sent=sent).stdout.decode().strip()
+
+          def stays(entry):
+              about, path = entry.split(b"\t", 1)
+              known = OURS.fullmatch(path)
+              if not about.startswith(b"100644 ") or not known or path.startswith(folder.encode() + b"/"):
+                  return False
+              return keep is None or known[2] is None or known[2] in keep
+
+          files = {f"{folder}/{side}/{scene}.png": data for (side, scene), data in pictures.items()}
+          files[f"{folder}/commit"] = (SHA + "\n").encode()
+          for attempt in range(8):
+              work = tempfile.mkdtemp()
+              git("init", "-q")
+              git("remote", "add", "origin", f"{SERVER}/{REPO}.git")
+              parent = []
+              if line("ls-remote", "origin", "refs/heads/pictures"):
+                  git("fetch", "-q", "--depth=1", "origin", "refs/heads/pictures")
+                  parent = ["-p", line("rev-parse", "FETCH_HEAD")]
+                  listed = git("ls-tree", "-r", "-z", "FETCH_HEAD").stdout.split(b"\0")
+                  kept = [e for e in listed if e and stays(e)]
+                  git("update-index", "-z", "--index-info", sent=b"".join(e + b"\0" for e in kept))
+              for path, data in files.items():
+                  git("update-index", "--add", "--cacheinfo", "100644," + line("hash-object", "-w", "--stdin", sent=data) + "," + path)
+              at = line("commit-tree", line("write-tree"), *parent, "-m", f"Pictures of {folder} at {SHA[:8]}")
+              # Refused when another change's pictures landed meanwhile.
+              if git("push", "-q", "origin", f"{at}:refs/heads/pictures", check=False).returncode == 0:
+                  break
+              time.sleep(attempt)
+          else:
+              sys.exit("could not push to the pictures branch")
+          if pull is None:
+              sys.exit()
+
+          # The comment: one a pull request, edited in place.
+          raw = f"https://raw.githubusercontent.com/{REPO}/{at}/{folder}"
+          scenes = sorted({scene for _, scene in pictures})
+          same = [s for s in scenes if pictures.get(("before", s)) == pictures.get(("after", s))]
+          lines = [MARK, f"**Pictures of {SHA[:8]}**, beside main's.", ""]
+          changed = [s for s in scenes if s not in same]
+          if not scenes:
+              lines += ["No scene drew, or there are none yet. The `pictures` check says which."]
+          if changed:
+              lines += ["| Scene | Main | This change |", "|---|---|---|"]
+          for s in changed:
+              cells = [f'<img src="{raw}/{side}/{s}.png" width="420">' if (side, s) in pictures else "none"
+                       for side in ("before", "after")]
+              lines += [f"| {s} | {cells[0]} | {cells[1]} |"]
+          if same:
+              lines += ["", "The same as main's: " + ", ".join(same) + "."]
+          text = "\n".join(lines)
+          mine = None
+          for page in range(1, 11):
+              comments = json.loads(gh(f"repos/{REPO}/issues/{pull}/comments?per_page=100&page={page}"))
+              for c in comments:
+                  if c["user"]["login"] == "github-actions[bot]" and c["body"].startswith(MARK):
+                      mine = c["id"]
+              if len(comments) < 100:
+                  break
+          if mine:
+              gh("-X", "PATCH", f"repos/{REPO}/issues/comments/{int(mine)}", body={"body": text})
+          else:
+              gh("-X", "POST", f"repos/{REPO}/issues/{pull}/comments", body={"body": text})
