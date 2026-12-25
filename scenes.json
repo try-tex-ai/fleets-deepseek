@@ -1,0 +1,20 @@
+[
+  {
+    "name": "opening",
+    "seed": 1,
+    "ticks": 0,
+    "about": "Both sides start with three planets each and three neutral planets between them."
+  },
+  {
+    "name": "battle",
+    "seed": 1,
+    "ticks": 4627,
+    "about": "Planet 6 is contested by 62 ships: 33 at the planet and 29 more inbound from both sides."
+  },
+  {
+    "name": "capture",
+    "seed": 1,
+    "ticks": 4542,
+    "about": "The rival captures planet 6 from you while 40 of your ships are still inbound."
+  }
+]
