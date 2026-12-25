@@ -1789,7 +1789,9 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
     drawBodyGlyph(ctx, body, state, transform, visualTick);
   }
 
-  drawFlightEffects(ctx, state, view, planetsInfo, transform, visualTick);
+  if (view.reducedMotion !== true) {
+    drawFlightEffects(ctx, state, view, planetsInfo, transform, visualTick);
+  }
   drawFlightShots(ctx, state, view, byId, transform, visualTick);
 
   for (const planet of state.planets) {
@@ -2120,19 +2122,19 @@ function drawFlightShots(ctx, state, view, byId, transform, visualTick) {
     ctx.lineTo(hit.x, hit.y);
     ctx.strokeStyle = color;
     ctx.globalAlpha = alpha * 0.38;
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 2.2;
     ctx.stroke();
     ctx.strokeStyle = OUTLINE;
     ctx.globalAlpha = alpha * 0.9;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
     ctx.strokeStyle = light;
     ctx.globalAlpha = alpha;
-    ctx.lineWidth = 1.15;
+    ctx.lineWidth = 0.8;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(hit.x, hit.y, 1.4 + alpha * 1.5, 0, TAU);
+    ctx.arc(hit.x, hit.y, 1.1 + alpha * 1.3, 0, TAU);
     ctx.fillStyle = light;
     ctx.globalAlpha = alpha;
     ctx.fill();

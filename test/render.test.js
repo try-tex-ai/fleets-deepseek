@@ -1231,3 +1231,35 @@ test('capture and death effects age by flight visual ticks after the win', () =>
     'the capture ring must stop drawing once its visual age passes the effect duration',
   );
 });
+
+test('reduced motion skips the simple-look flash rings', () => {
+  const { state, flight } = replaySceneWithFlight(5890);
+  for (let i = 0; i < 120; i += 1) flight.step(state);
+  const view = {
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+    visualTick: flight.tick,
+  };
+  const reduced = new FakeContext2D();
+  draw(reduced, state, { ...view, reducedMotion: true });
+  const withoutEffects = new FakeContext2D();
+  draw(withoutEffects, state, {
+    ...view,
+    events: [],
+    reducedMotion: true,
+  });
+  assert.deepEqual(
+    reduced.calls,
+    withoutEffects.calls,
+    'reduced motion should not draw the expanding flash rings',
+  );
+
+  const normal = new FakeContext2D();
+  draw(normal, state, { ...view, reducedMotion: false });
+  assert.notDeepEqual(
+    normal.calls,
+    withoutEffects.calls,
+    'normal motion still shows the live capture and death effects',
+  );
+});

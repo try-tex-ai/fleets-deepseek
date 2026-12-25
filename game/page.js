@@ -100,8 +100,18 @@ export function createPage({ document, window }) {
     return Math.min(MAX_LABEL_SCALE, Math.max(1, VIEW_WIDTH / width));
   }
 
+  function prefersReducedMotion() {
+    if (typeof window.matchMedia !== 'function') return false;
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
+    } catch {
+      return false;
+    }
+  }
+
   function drawNow() {
     view.labelScale = labelScaleForCanvas();
+    view.reducedMotion = prefersReducedMotion();
     if (!state) return;
     if (flight) {
       view.bodies = flight.bodies;

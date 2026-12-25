@@ -1560,6 +1560,21 @@ class Flight {
     return { x: fleet.x, y: fleet.y, desiredSpeed: 0 };
   }
 
+  pickFightTarget(body, targets, cycle) {
+    const scored = targets.map((candidate) => ({
+      candidate,
+      score:
+        Math.hypot(candidate.x - body.x, candidate.y - body.y) +
+        hashUnit(this.seed, cycle + body.id, candidate.id + 13) * 18,
+    }));
+    scored.sort((a, b) => a.score - b.score || a.candidate.id - b.candidate.id);
+    const pool = scored.slice(0, Math.min(3, scored.length));
+    const index =
+      Math.floor(hashUnit(this.seed, cycle * 13 + body.id, 149) * pool.length) %
+      pool.length;
+    return pool[index].candidate;
+  }
+
   ringControl(planet, ring, body, tick, mode) {
     const radius = ringRadius(planet, ring);
     const angularSpeed = ORBIT_RINGS[ring].speed;
@@ -1683,16 +1698,21 @@ class Flight {
     if (!target || target.state === 'wreck' || !(target.weight > 0)) target = null;
     if (!target) {
       const cycle = Math.floor(this.tick / 48) + body.id;
-      const index = Math.floor(hashUnit(this.seed, cycle, 149) * targets.length) % targets.length;
-      target = targets[index];
+      target = this.pickFightTarget(body, targets, cycle);
       body.fightTargetId = target.id;
       body.fightPhase = 'run';
       body.fightTimer = 18 + Math.floor(hashUnit(this.seed, body.id, 157) * 10);
+      body.fireCooldown = Math.floor(
+        hashUnit(this.seed, body.id, this.tick + 233) * 18,
+      );
     }
 
     if (body.fightPhase === null) {
       body.fightPhase = 'run';
       body.fightTimer = 18 + Math.floor(hashUnit(this.seed, body.id, 163) * 10);
+      body.fireCooldown = Math.floor(
+        hashUnit(this.seed, body.id, this.tick + 239) * 18,
+      );
     }
     body.fightTimer -= 1;
     if (body.fightTimer <= 0) {
@@ -1706,10 +1726,11 @@ class Flight {
         body.fightPhase = 'run';
         body.fightTimer = 18 + Math.floor(hashUnit(this.seed, body.id, this.tick + 181) * 10);
         const cycle = Math.floor(this.tick / 48) + body.id;
-        const index =
-          Math.floor(hashUnit(this.seed, cycle, 191) * targets.length) % targets.length;
-        target = targets[index];
+        target = this.pickFightTarget(body, targets, cycle);
         body.fightTargetId = target.id;
+        body.fireCooldown = Math.floor(
+          hashUnit(this.seed, body.id, this.tick + 241) * 18,
+        );
       }
     }
 
@@ -1753,7 +1774,11 @@ class Flight {
         goalX += ((ringAtBody.x - planet.x) / radialLength) * 14;
         goalY += ((ringAtBody.y - planet.y) / radialLength) * 14;
       }
-      if (body.fireCooldown <= 0 && distance < 110) {
+      if (
+        body.fightPhase === 'run' &&
+        body.fireCooldown <= 0 &&
+        distance < 110
+      ) {
         const originX = body.x + Math.cos(body.heading) * 4;
         const originY = body.y + Math.sin(body.heading) * 4;
         const hitX =
@@ -1770,7 +1795,7 @@ class Flight {
           tick: this.tick,
         });
         body.fireCooldown =
-          7 + Math.floor(hashUnit(this.seed, body.id, this.tick + 229) * 7);
+          18 + Math.floor(hashUnit(this.seed, body.id, this.tick + 229) * 12);
       }
       return {
         x: goalX,
@@ -1807,7 +1832,8 @@ class Flight {
         y2: hitY,
         tick: this.tick,
       });
-      body.fireCooldown = 7 + Math.floor(hashUnit(this.seed, body.id, this.tick + 229) * 7);
+      body.fireCooldown =
+        18 + Math.floor(hashUnit(this.seed, body.id, this.tick + 229) * 12);
     }
     return {
       x: target.x - ux * 10 + px * pull,
