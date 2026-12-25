@@ -1,6 +1,7 @@
 import { createMatch, step, winner, TICK_RATE, DT } from './rules/world.js';
 import { chooseOrders, autoOrders } from './rules/rival.js';
 import { draw, planetAt, VIEW_WIDTH, VIEW_HEIGHT } from './render.js';
+import { createFlight } from './draw/flight.js';
 import {
   applyHit,
   canStartPointer,
@@ -25,6 +26,7 @@ import {
 const MAX_STEPS_PER_FRAME = 5;
 const MAX_FRAME_SECONDS = MAX_STEPS_PER_FRAME / TICK_RATE;
 const MAX_LABEL_SCALE = 2.5;
+const END_HOLD_TICKS = 4 * TICK_RATE;
 const PREVENTED_GESTURES = [
   'touchmove',
   'contextmenu',
@@ -59,11 +61,15 @@ export function createPage({ document, window }) {
   const initialSeed = readSeed(params.get('seed'));
   let nextNormalSeed = (initialSeed + 1) >>> 0;
   let state = null;
+  let flight = null;
   let playerOrders = [];
   let loopMode = null;
   let frameHandle = null;
   let lastFrameTime = null;
   let accumulator = 0;
+  let look = null;
+  let endingResult = null;
+  let endingRemaining = 0;
   const view = createGesture();
   view.labelScale = 1;
 
@@ -94,9 +100,33 @@ export function createPage({ document, window }) {
     return Math.min(MAX_LABEL_SCALE, Math.max(1, VIEW_WIDTH / width));
   }
 
+  function prefersReducedMotion() {
+    if (typeof window.matchMedia !== 'function') return false;
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
+    } catch {
+      return false;
+    }
+  }
+
   function drawNow() {
     view.labelScale = labelScaleForCanvas();
-    if (state) draw(ctx, state, view);
+    view.reducedMotion = prefersReducedMotion();
+    if (!state) return;
+    if (flight) {
+      view.bodies = flight.bodies;
+      view.shots = flight.shots;
+      view.events = flight.events;
+      view.visualTick = flight.tick;
+    } else {
+      delete view.bodies;
+      delete view.shots;
+      delete view.events;
+      delete view.visualTick;
+    }
+    if (look) view.look = look;
+    else delete view.look;
+    draw(ctx, state, view);
   }
 
   function resetView() {
@@ -130,6 +160,7 @@ export function createPage({ document, window }) {
     const pending = playerOrders;
     playerOrders = [];
     step(state, [...pending, ...chooseOrders(state, 1)]);
+    if (flight) flight.step(state);
   }
 
   function clockFrame(now) {
@@ -148,22 +179,32 @@ export function createPage({ document, window }) {
       steps += 1;
       if (loopMode === 'player') {
         runPlayerTick();
+        const result = winner(state);
+        if (result) {
+          const captured = (state.events || []).some(
+            (event) => event.type === 'capture' && event.tick === state.tick,
+          );
+          if (captured) {
+            endingResult = result;
+            endingRemaining = END_HOLD_TICKS;
+            loopMode = 'ending';
+            break;
+          }
+          finishMatch(result);
+          return;
+        }
+      } else if (loopMode === 'ending') {
+        if (flight) flight.step(state);
+        endingRemaining -= 1;
+        if (endingRemaining <= 0) {
+          finishEnding();
+          return;
+        }
       } else {
         step(state, autoOrders(state));
+        if (flight) flight.step(state);
         if (window.fleets) window.fleets.tick = state.tick;
       }
-      if (winner(state)) break;
-    }
-
-    const result = winner(state);
-    if (result) {
-      if (loopMode === 'player') {
-        finishMatch(result);
-      } else {
-        drawNow();
-        stopClock();
-      }
-      return;
     }
 
     drawNow();
@@ -196,9 +237,19 @@ export function createPage({ document, window }) {
   function finishMatch(result) {
     stopClock();
     playerOrders = [];
+    endingResult = null;
+    endingRemaining = 0;
     resetView();
     drawNow();
     showEnd(result);
+  }
+
+  function finishEnding() {
+    if (!endingResult) {
+      stopClock();
+      return;
+    }
+    finishMatch(endingResult);
   }
 
   function startNormalMatch() {
@@ -207,7 +258,11 @@ export function createPage({ document, window }) {
     const seed = nextNormalSeed;
     nextNormalSeed = (nextNormalSeed + 1) >>> 0;
     state = createMatch({ seed });
+    flight = createFlight(state);
     playerOrders = [];
+    look = null;
+    endingResult = null;
+    endingRemaining = 0;
     resetView();
     startOverlay.hidden = true;
     endOverlay.hidden = true;
@@ -271,6 +326,11 @@ export function createPage({ document, window }) {
   }
 
   function onPointerDown(event) {
+    if (loopMode === 'ending') {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      finishEnding();
+      return;
+    }
     if (loopMode !== 'player') return;
     if (view.dragging) {
       if (event.pointerId !== view.pointerId) {
@@ -296,6 +356,12 @@ export function createPage({ document, window }) {
       }
     }
     drawNow();
+  }
+
+  function onEndingTap(event) {
+    if (loopMode !== 'ending') return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    finishEnding();
   }
 
   function onPointerMove(event) {
@@ -353,6 +419,7 @@ export function createPage({ document, window }) {
   }
 
   canvas.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointerdown', onEndingTap);
   canvas.addEventListener('lostpointercapture', onLostPointerCapture);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
@@ -378,6 +445,7 @@ export function createPage({ document, window }) {
     startOverlay.hidden = true;
     endOverlay.hidden = true;
     state = createMatch({ seed: initialSeed });
+    flight = createFlight(state);
     resetView();
     drawNow();
 
@@ -390,11 +458,23 @@ export function createPage({ document, window }) {
           ? Math.max(0, Math.floor(Number(n)))
           : 0;
         for (let i = 0; i < count; i += 1) {
-          step(state, autoOrders(state));
+          if (!winner(state)) step(state, autoOrders(state));
+          if (flight) flight.step(state);
         }
         drawNow();
         fleets.tick = state.tick;
+        fleets.visualTick = flight ? flight.tick : state.tick;
         return state.tick;
+      },
+      look(x, y, width) {
+        const nx = Number(x);
+        const ny = Number(y);
+        const nw = Number(width);
+        look =
+          Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nw) && nw > 0
+            ? { x: nx, y: ny, width: nw }
+            : null;
+        return look;
       },
     };
     window.fleets = fleets;
@@ -404,6 +484,7 @@ export function createPage({ document, window }) {
     startOverlay.hidden = false;
     endOverlay.hidden = true;
     state = createMatch({ seed: initialSeed });
+    flight = createFlight(state);
     resetView();
     drawNow();
   }
@@ -423,6 +504,9 @@ export function createPage({ document, window }) {
     },
     get dragging() {
       return view.dragging;
+    },
+    get flight() {
+      return flight;
     },
   };
 }
