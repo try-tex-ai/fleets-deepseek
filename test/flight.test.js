@@ -8,6 +8,7 @@ import {
   createFlight,
   MAX_BODIES,
   RING_TOLERANCE,
+  ringPlaneRadius,
   ringRadius,
 } from '../game/draw/flight.js';
 import { PLANET_DRAW_SCALE } from '../game/theme.js';
@@ -338,7 +339,7 @@ test('flight keeps flying and lands after the rules stop at the win', () => {
     }
     const inOrbitMode = now.state === 'orbit' || now.baseState === 'orbit';
     const radius = ringRadius(planet, now.ring);
-    const distance = Math.hypot(now.x - planet.x, now.y - planet.y);
+    const distance = ringPlaneRadius(planet, now.ring, now.x, now.y);
     if (!inOrbitMode || now.orbitPlanet !== planet.id) {
       offenders.push(`body ${body.id} is ${now.state}/${now.baseState} around ${now.orbitPlanet}`);
     } else if (Math.abs(distance - radius) > RING_TOLERANCE) {
@@ -404,7 +405,7 @@ test('every arriving body settles into its ring within two seconds', () => {
       if (body.state === 'build' || body.orbitPlanet === null) continue;
       const planet = planets.get(body.orbitPlanet);
       if (!planet) continue;
-      const distance = Math.hypot(body.x - planet.x, body.y - planet.y);
+      const distance = ringPlaneRadius(planet, body.ring, body.x, body.y);
       const surface = planet.radius * PLANET_DRAW_SCALE;
       if (distance < surface - 0.01) {
         const depth = surface - distance;
@@ -435,7 +436,7 @@ test('every arriving body settles into its ring within two seconds', () => {
           continue;
         }
         const radius = ringRadius(planet, body.ring);
-        const distance = Math.hypot(body.x - planet.x, body.y - planet.y);
+        const distance = ringPlaneRadius(planet, body.ring, body.x, body.y);
         const inOrbitMode =
           body.state === 'orbit' || body.baseState === 'orbit';
         if (inOrbitMode && Math.abs(distance - radius) <= RING_TOLERANCE) {

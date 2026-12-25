@@ -69,9 +69,9 @@ const SHOT_TICKS = 12;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 const ORBIT_RINGS = [
-  { gap: 12, speed: 0.62, squash: 0.92, tilt: -0.12, phase: 0.35 },
-  { gap: 22, speed: 0.54, squash: 0.96, tilt: 0.06, phase: 2.1 },
-  { gap: 32, speed: 0.46, squash: 0.99, tilt: 0.18, phase: 3.7 },
+  { gap: 12, speed: 0.62, squash: 0.64, tilt: -0.22, phase: 0.35 },
+  { gap: 22, speed: 0.54, squash: 0.8, tilt: 0.05, phase: 2.1 },
+  { gap: 32, speed: 0.46, squash: 0.93, tilt: 0.22, phase: 3.7 },
 ];
 
 function clamp(value, min, max) {
@@ -156,6 +156,17 @@ function ringAngleOfPoint(planet, ringIndex, x, y) {
   const lx = dx * ct - dy * st;
   const ly = (dx * st + dy * ct) / ring.squash;
   return Math.atan2(ly, lx);
+}
+
+function ringPlaneRadius(planet, ringIndex, x, y) {
+  const ring = ORBIT_RINGS[ringIndex];
+  const dx = x - planet.x;
+  const dy = y - planet.y;
+  const ct = Math.cos(-ring.tilt);
+  const st = Math.sin(-ring.tilt);
+  const lx = dx * ct - dy * st;
+  const ly = (dx * st + dy * ct) / ring.squash;
+  return Math.hypot(lx, ly);
 }
 
 function formationPoint(seed, bodyId, fleetId, heading, anchorX, anchorY, rank) {
@@ -1186,7 +1197,7 @@ class Flight {
     const ring = body.ring;
     if (!ORBIT_RINGS[ring]) return false;
     const radius = ringRadius(planet, ring);
-    const distance = Math.hypot(body.x - planet.x, body.y - planet.y);
+    const distance = ringPlaneRadius(planet, ring, body.x, body.y);
     return Math.abs(distance - radius) <= RING_TOLERANCE;
   }
 
@@ -1458,7 +1469,9 @@ class Flight {
       const kind = getShipKind(fleet.kind);
       const fleetSpeed = kind.stats.speed || 55;
       const shouldArrive =
-        anchorLanded || this.shouldArrive(body, fleet, target, fleetSpeed);
+        ctx.isFrozen ||
+        anchorLanded ||
+        this.shouldArrive(body, fleet, target, fleetSpeed);
       if (shouldArrive) {
         this.applyDestSlot(body, target, fleet);
         body.state = 'arriving';
@@ -1554,8 +1567,11 @@ class Flight {
     const bodyAngle = ringAngleOfPoint(planet, ring, body.x, body.y);
     const slotAngle = ringPhase(ring, tick) + body.slotOffset;
     const delta = wrapAngle(slotAngle - bodyAngle);
-    const radial = Math.hypot(body.x - planet.x, body.y - planet.y);
-    const radialError = radial - radius;
+    const planeRadius = ringPlaneRadius(planet, ring, body.x, body.y);
+    const planeError = planeRadius - radius;
+    const ringAtBody = ringPoint(planet, ring, bodyAngle);
+    const screenGap = Math.hypot(body.x - ringAtBody.x, body.y - ringAtBody.y);
+    const radialError = planeError >= 0 ? screenGap : -screenGap;
     let maxStep = 0.5;
     if (mode === 'arriving') {
       maxStep = radialError > 24 ? 0.8 : radialError > 7 ? 0.45 : 0.28;
@@ -1573,10 +1589,14 @@ class Flight {
     let goalX = ringGoal.x;
     let goalY = ringGoal.y;
     if (Math.abs(radialError) < 26) {
-      const correction = clamp((radius - radial) * 3.0, -18, 18);
-      if (radial > 1e-6) {
-        goalX += ((body.x - planet.x) / radial) * correction;
-        goalY += ((body.y - planet.y) / radial) * correction;
+      const correction = clamp(-radialError * 1.5, -18, 18);
+      const ideal = ringPoint(planet, ring, bodyAngle);
+      const rvx = ideal.x - planet.x;
+      const rvy = ideal.y - planet.y;
+      const radialLength = Math.hypot(rvx, rvy);
+      if (radialLength > 1e-6) {
+        goalX += (rvx / radialLength) * correction;
+        goalY += (rvy / radialLength) * correction;
       }
     }
     const tangent = tangentHeading(planet, ring, bodyAngle);
@@ -1593,22 +1613,27 @@ class Flight {
       const radialComponent = clamp(radialError * 0.8, -30, 30);
       desired = Math.hypot(radialComponent, tangential);
     } else if (mode === 'arriving') {
+      const far = Math.abs(radialError);
       const tangential =
-        ringSpeed +
-        clamp(forwardError * 1.7, -ringSpeed * 0.85, 70) +
-        0.7 * (ringSpeed - tangentialSpeed);
-      const radialComponent = clamp(radialError * 1.35, -45, 55);
+        far > 28
+          ? ringSpeed +
+            clamp(forwardError * 0.35, -ringSpeed * 0.35, 35) +
+            0.35 * (ringSpeed - tangentialSpeed)
+          : ringSpeed +
+            clamp(forwardError * 1.7, -ringSpeed * 0.85, 70) +
+            0.7 * (ringSpeed - tangentialSpeed);
+      const radialComponent = clamp(radialError * 1.35, -45, 105);
       desired = Math.hypot(radialComponent, tangential);
       if (radialError > 0) {
         const radialBrake = Math.sqrt(
           ringSpeed * ringSpeed +
-            2 * MAX_ACCEL * 0.55 * Math.max(0, radialError - 0.5),
+            2 * MAX_ACCEL * 0.32 * Math.max(0, radialError - 0.5),
         );
         desired = Math.min(desired, radialBrake);
       } else if (radialError < -2) {
         desired = Math.min(
           desired,
-          ringSpeed + (-radialError) * 3 + 25,
+          ringSpeed + (-radialError) * 2.5 + 15,
         );
       }
     } else {
@@ -1706,12 +1731,28 @@ class Flight {
     if (planet) {
       const ring = body.ring;
       const radius = ringRadius(planet, ring);
-      const bodyAngle = Math.atan2(body.y - planet.y, body.x - planet.x);
-      const targetAngle = Math.atan2(target.y - planet.y, target.x - planet.x);
+      const bodyAngle = ringAngleOfPoint(planet, ring, body.x, body.y);
+      const targetAngle = ringAngleOfPoint(planet, ring, target.x, target.y);
       const delta = wrapAngle(targetAngle - bodyAngle);
-      const step = delta > 0 ? clamp(delta, 0.22, 0.55) : 0.32;
-      const goalRadius = body.fightPhase === 'pull' ? radius + 14 : radius;
+      const step = delta > 0 ? clamp(delta, 0.18, 0.35) : 0.22;
       const goalAngle = bodyAngle + step + spread * 0.004;
+      const ringGoal = ringPoint(planet, ring, goalAngle);
+      let goalX = ringGoal.x;
+      let goalY = ringGoal.y;
+      const planeRadius = ringPlaneRadius(planet, ring, body.x, body.y);
+      const planeError = planeRadius - radius;
+      const ringAtBody = ringPoint(planet, ring, bodyAngle);
+      const screenGap = Math.hypot(body.x - ringAtBody.x, body.y - ringAtBody.y);
+      const radialError = planeError >= 0 ? screenGap : -screenGap;
+      const correction = clamp(-radialError * 1.5, -16, 16);
+      const radialLength =
+        Math.hypot(ringAtBody.x - planet.x, ringAtBody.y - planet.y) || 1;
+      goalX += ((ringAtBody.x - planet.x) / radialLength) * correction;
+      goalY += ((ringAtBody.y - planet.y) / radialLength) * correction;
+      if (body.fightPhase === 'pull') {
+        goalX += ((ringAtBody.x - planet.x) / radialLength) * 14;
+        goalY += ((ringAtBody.y - planet.y) / radialLength) * 14;
+      }
       if (body.fireCooldown <= 0 && distance < 110) {
         const originX = body.x + Math.cos(body.heading) * 4;
         const originY = body.y + Math.sin(body.heading) * 4;
@@ -1732,12 +1773,12 @@ class Flight {
           7 + Math.floor(hashUnit(this.seed, body.id, this.tick + 229) * 7);
       }
       return {
-        x: planet.x + Math.cos(goalAngle) * goalRadius,
-        y: planet.y + Math.sin(goalAngle) * goalRadius,
+        x: goalX,
+        y: goalY,
         desiredSpeed: clamp(
-          42 + distance * 1.1,
-          42,
-          Math.min(TARGET_MAX_SPEED, radius * 2.7),
+          30 + distance * 0.8,
+          30,
+          Math.min(TARGET_MAX_SPEED, radius * 1.15),
         ),
       };
     }
@@ -1900,4 +1941,4 @@ export function createFlight(state) {
   return new Flight(state);
 }
 
-export { ORBIT_RINGS, ringRadius };
+export { ORBIT_RINGS, ringPlaneRadius, ringRadius };
