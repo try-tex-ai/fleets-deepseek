@@ -69,9 +69,9 @@ const SHOT_TICKS = 12;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 const ORBIT_RINGS = [
-  { gap: 12, speed: 0.62, squash: 0.6, tilt: -0.22, phase: 0.35 },
-  { gap: 22, speed: 0.54, squash: 0.78, tilt: 0.05, phase: 2.1 },
-  { gap: 32, speed: 0.46, squash: 0.92, tilt: 0.22, phase: 3.7 },
+  { gap: 10, speed: 0.62, squash: 0.94, tilt: -0.2, phase: 0.35 },
+  { gap: 24, speed: 0.54, squash: 0.955, tilt: 0.05, phase: 2.1 },
+  { gap: 39, speed: 0.46, squash: 0.97, tilt: 0.22, phase: 3.7 },
 ];
 
 function clamp(value, min, max) {
@@ -106,7 +106,8 @@ function hashSeed(seed, a, b) {
 }
 
 function ringRadius(planet, ringIndex) {
-  return planet.radius * PLANET_DRAW_SCALE + ORBIT_RINGS[ringIndex].gap;
+  const ring = ORBIT_RINGS[ringIndex];
+  return (planet.radius * PLANET_DRAW_SCALE + ring.gap) / ring.squash;
 }
 
 function ringPhase(ringIndex, tick) {
