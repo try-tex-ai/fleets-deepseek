@@ -613,26 +613,60 @@ export function createLook({
     }
     const frame = buildFrame(input, warm);
     if (!frame.state) return false;
+    // Reduced motion is enforced here as well as inside the look modules, so
+    // a later replacement module cannot bring flashes back: capture events
+    // are hidden from worlds and transient effect events from ships, and the
+    // additive world pass is skipped. Normal play is unchanged.
+    const calm = frame.reducedMotion && !frame.warm;
+    let worldFrame = frame;
+    let shipsFrame = frame;
+    if (calm) {
+      const state = frame.state;
+      const flight = frame.flight;
+      const quietState =
+        state && Array.isArray(state.events)
+          ? {
+              ...state,
+              events: state.events.filter((event) => !event || event.type !== 'capture'),
+            }
+          : state;
+      const quietFlight =
+        flight && Array.isArray(flight.events)
+          ? {
+              ...flight,
+              events: flight.events.filter(
+                (event) =>
+                  !event ||
+                  (event.type !== 'capture' &&
+                    event.type !== 'death' &&
+                    event.type !== 'build' &&
+                    event.type !== 'launch'),
+              ),
+            }
+          : flight;
+      worldFrame = { ...frame, state: quietState, flight: quietFlight };
+      shipsFrame = { ...frame, flight: quietFlight };
+    }
     if (!worlds) {
       clearFallback(frame);
     }
     if (worlds) {
       try {
-        worlds.draw(frame);
+        worlds.draw(worldFrame);
       } catch (error) {
         markBroken('worlds', error);
       }
     }
     if (ships) {
       try {
-        ships.draw(frame);
+        ships.draw(shipsFrame);
       } catch (error) {
         markBroken('ships', error);
       }
     }
-    if (worlds) {
+    if (worlds && !calm) {
       try {
-        worlds.drawEffects(frame);
+        worlds.drawEffects(worldFrame);
       } catch (error) {
         markBroken('worlds', error);
       }
