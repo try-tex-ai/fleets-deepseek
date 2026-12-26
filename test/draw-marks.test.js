@@ -11,6 +11,7 @@ import {
   planetVisuals,
   hudLayout,
   layoutMarks,
+  sendCountFor,
   createMarks,
 } from '../game/draw/marks.js';
 import {
@@ -30,6 +31,8 @@ const SCENES = new Map(
 );
 
 const STATES = new Map();
+const PHONE_CSS_WIDTH = 568;
+const PHONE_SCALE = VIEW_WIDTH / PHONE_CSS_WIDTH;
 
 function sceneState(name) {
   if (STATES.has(name)) return STATES.get(name);
@@ -280,7 +283,7 @@ test('layoutMarks keeps every badge on canvas, apart from each other, the HUD an
     sceneState('crowd'),
     syntheticState(),
   ];
-  for (const scale of [1, 1.5, 2, 2.5]) {
+  for (const scale of [1, 1.5, PHONE_SCALE, 2, 2.5]) {
     for (const state of states) {
       const layout = layoutMarks({ state, labelScale: scale });
       const placements = layout.placements;
@@ -302,15 +305,34 @@ test('layoutMarks keeps every badge on canvas, apart from each other, the HUD an
           );
         }
         for (const info of layout.viewPlanets.list) {
-          if (a.ownPlanetId === info.id) continue;
+          const radius = info.radius;
+          const world = {
+            minX: info.center.x - radius,
+            minY: info.center.y - radius,
+            maxX: info.center.x + radius,
+            maxY: info.center.y + radius,
+          };
           assert.ok(
-            !circleHitsRect(
-              { x: info.center.x, y: info.center.y, r: info.orbitClear },
-              a.rect,
-            ),
-            `${a.target} ${a.planetId ?? a.fleetId} overlaps planet ${info.id}'s ships at scale ${scale}`,
+            !rectsOverlap(a.rect, world),
+            `${a.target} ${a.planetId ?? a.fleetId} sits on world ${info.id} at scale ${scale}`,
           );
+          if (scale <= 2 && a.ownPlanetId !== info.id) {
+            assert.ok(
+              !circleHitsRect(
+                { x: info.center.x, y: info.center.y, r: info.orbitClear },
+                a.rect,
+              ),
+              `${a.target} ${a.planetId ?? a.fleetId} overlaps planet ${info.id}'s ships at scale ${scale}`,
+            );
+          }
         }
+        assert.ok(
+          !circleHitsRect(
+            { x: a.anchor.x, y: a.anchor.y, r: a.clearRadius },
+            a.rect,
+          ),
+          'a badge clears its own world or fleet',
+        );
         for (let j = i + 1; j < placements.length; j += 1) {
           assert.ok(
             !rectsOverlap(a.rect, placements[j].rect),
@@ -332,6 +354,12 @@ test('layoutMarks keeps every badge on canvas, apart from each other, the HUD an
           assert.equal(badge.accent, SIDE_COLORS[badge.owner]);
         }
         if (scale === 1) assert.ok(badge.height >= 26, 'badge is at least 26px tall');
+        if (scale >= PHONE_SCALE - 0.01) {
+          assert.ok(
+            badge.height * (PHONE_CSS_WIDTH / VIEW_WIDTH) >= 26,
+            'badge stays at least 26 CSS pixels tall on a 568px phone',
+          );
+        }
         assert.ok(badge.height >= 26 * Math.min(scale, 2) - 1e-9);
       }
     }
@@ -350,7 +378,24 @@ test('layoutMarks is deterministic and clamps the label scale', () => {
   assert.equal(layoutMarks({ state, labelScale: 9 }).scale, 2.5);
   const atCap = layoutMarks({ state, labelScale: 2.5 });
   const atTwo = layoutMarks({ state, labelScale: 2 });
-  assert.equal(atCap.placements[0].height, atTwo.placements[0].height);
+  assert.ok(atCap.placements[0].height > atTwo.placements[0].height);
+  const atPhone = layoutMarks({ state, labelScale: PHONE_SCALE });
+  for (const item of atPhone.placements) {
+    assert.ok(item.height * (PHONE_CSS_WIDTH / VIEW_WIDTH) >= 26);
+  }
+  for (const item of atCap.placements) {
+    assert.ok(item.height * (PHONE_CSS_WIDTH / VIEW_WIDTH) >= 26);
+  }
+});
+
+test('sendCountFor matches half of each orbiting fleet', () => {
+  const state = sceneState('opening');
+  const expected = state.fleets
+    .filter((fleet) => fleet.planet === 0 && fleet.owner === 0 && fleet.count > 0)
+    .reduce((sum, fleet) => sum + Math.max(1, Math.floor(fleet.count * 0.5)), 0);
+  assert.ok(expected > 0);
+  assert.equal(sendCountFor(state, 0), expected);
+  assert.equal(sendCountFor(state, 3), 0, 'neutral worlds send nothing');
 });
 
 test('attacks include landed and inbound hostile fleets, and flying fleets read distinctly', () => {
@@ -453,7 +498,7 @@ test('a fleet badge follows its drawn cluster when flight bodies exist', () => {
   assert.ok(Math.abs(badge.anchor.y - expected.y) < 1e-6);
 });
 
-test('close-up cameras anchor badges to the transformed worlds without growing them', () => {
+test('close-up cameras keep only marks anchored inside the view', () => {
   const state = sceneState('capture');
   const camera = { x: 800, y: 300, width: 320, height: 180 };
   const view = layoutMarks({
@@ -465,19 +510,23 @@ test('close-up cameras anchor badges to the transformed worlds without growing t
   const full = layoutMarks({ state, labelScale: 1 });
   assert.ok(view.placements.length > 0);
   for (const placement of view.placements) {
-    assert.ok(placement.rect.minX >= 0 && placement.rect.maxX <= VIEW_WIDTH);
-    assert.ok(placement.rect.minY >= 0 && placement.rect.maxY <= VIEW_HEIGHT);
+    assert.ok(placement.anchor.x >= camera.x && placement.anchor.x <= camera.x + camera.width);
+    assert.ok(placement.anchor.y >= camera.y && placement.anchor.y <= camera.y + camera.height);
+    assert.ok(placement.rect.minX >= camera.x && placement.rect.minY >= camera.y);
+    assert.ok(
+      placement.rect.maxX <= camera.x + camera.width &&
+        placement.rect.maxY <= camera.y + camera.height,
+    );
+  }
+  for (let i = 0; i < view.placements.length; i += 1) {
+    for (let j = i + 1; j < view.placements.length; j += 1) {
+      assert.ok(!rectsOverlap(view.placements[i].rect, view.placements[j].rect));
+    }
   }
   const planet6 = view.planetsById.get(6);
   assert.ok(planet6, 'planet 6 is inside the close-up');
-  const mapCenter = full.viewPlanets.byId.get(6).center;
-  const zoom = VIEW_WIDTH / camera.width;
-  assert.ok(Math.abs(planet6.anchor.x - (mapCenter.x - camera.x) * zoom) < 1e-6);
-  assert.ok(Math.abs(planet6.anchor.y - (mapCenter.y - camera.y) * zoom) < 1e-6);
   assert.equal(planet6.height, full.planetsById.get(6).height);
-
-  const offscreen = view.planetsById.get(0);
-  assert.equal(offscreen, undefined, 'off-camera worlds do not spill badges into the view');
+  assert.equal(view.planetsById.get(0), undefined, 'off-camera worlds do not spill badges in');
 });
 
 test('createMarks draws HUD then the drag last, at every scale and with reduced motion', () => {

@@ -72,8 +72,8 @@ const LABEL_DIRECTION_OFFSETS = [
 ];
 const GRID_SEARCH_OFFSETS = (() => {
   const offsets = [];
-  for (let dy = -26; dy <= 26; dy += 1) {
-    for (let dx = -26; dx <= 26; dx += 1) {
+  for (let dy = -32; dy <= 32; dy += 1) {
+    for (let dx = -32; dx <= 32; dx += 1) {
       if (dx === 0 && dy === 0) continue;
       offsets.push({ dx, dy, d: dx * dx + dy * dy });
     }
@@ -84,11 +84,8 @@ const GRID_SEARCH_OFFSETS = (() => {
 
 const PLANET_BADGE = { height: 28, size: 19, paddingX: 9, gap: 0.12 };
 const ATTACK_BADGE = { height: 27, size: 18, paddingX: 8, gap: 0.12 };
-const FLEET_BADGE = { height: 26, size: 17, paddingX: 7, gap: 0.12 };
+const FLEET_BADGE = { height: 27, size: 17, paddingX: 7, gap: 0.12 };
 const SEND_BADGE = { height: 30, size: 20, paddingX: 9, gap: 0.12 };
-// Past 2x the labels already fill a very narrow phone; cap their geometry so
-// they stay legible and still fit without covering worlds or each other.
-const BADGE_SCALE_MAX = 2;
 
 const TAG_POINT = 0.42;
 const MARKER_RADIUS = 0.32;
@@ -684,7 +681,7 @@ function freeSpotFits(rect, obstacles, bounds, label = null) {
 
 function findFreeGridSpot(label, obstacles, bounds) {
   const scale = label.labelScale || 1;
-  const step = Math.max(12, 13 * scale);
+  const step = Math.max(10, 8 * scale);
   const halfW = label.width / 2;
   const halfH = label.height / 2;
   const anchorX = clamp(
@@ -771,39 +768,53 @@ function placeLabels(labels, obstacles, bounds) {
   return placements;
 }
 
-export function layoutMarks({
+function computeLayout({
   state,
   flight = null,
   view = {},
   labelScale = null,
   hideHud = false,
   camera = null,
+  space = 'map',
 } = {}) {
   const safeView = view || {};
   const scale = sanitizeLabelScale(
     labelScale === null || labelScale === undefined ? safeView.labelScale : labelScale,
   );
-  const badgeScale = Math.min(scale, BADGE_SCALE_MAX);
+  const badgeScale = scale;
   const cam = sanitizeCamera(camera);
   const zoomX = VIEW_WIDTH / cam.width;
   const zoomY = VIEW_HEIGHT / cam.height;
   const zoom = Math.min(zoomX, zoomY);
+  const screenSpace = space === 'screen';
+  const closeUp = !screenSpace && hideHud && Boolean(camera);
   const planets = planetVisuals(state);
   const attackers = attackersByPlanet(state);
   const clusters = fleetClusters(flight, state);
   const viewPlanets = { list: [], byId: new Map(), scale: planets.scale };
   for (const info of planets.list) {
-    const center = {
-      x: (info.center.x - cam.x) * zoomX,
-      y: (info.center.y - cam.y) * zoomY,
-    };
-    const radius = info.radius * zoom;
-    const extent = info.extent * zoom;
-    const orbitClear = extent + 8 * zoom;
-    const clearRadius = Math.max(
+    let center = info.center;
+    let radius = info.radius;
+    let extent = info.extent;
+    let orbitClear = extent + 8;
+    let clearRadius = Math.max(
       radius + PLANET_EDGE_CLEAR,
-      radius + THREAT_RING_OFFSET * zoom + 4,
+      radius + THREAT_RING_OFFSET + 4,
     );
+    if (screenSpace) {
+      center = {
+        x: (info.center.x - cam.x) * zoomX,
+        y: (info.center.y - cam.y) * zoomY,
+      };
+      radius = info.radius * zoom;
+      extent = info.extent * zoom;
+      orbitClear = extent + 8 * zoom;
+      clearRadius = Math.max(
+        radius + PLANET_EDGE_CLEAR,
+        radius + THREAT_RING_OFFSET * zoom + 4,
+      );
+    }
+    clearRadius = Math.max(clearRadius, radius * Math.SQRT2 + 2);
     const entry = {
       ...info,
       center,
@@ -819,67 +830,105 @@ export function layoutMarks({
   }
   const viewClusters = new Map();
   for (const [id, cluster] of clusters.entries()) {
+    const x = screenSpace ? (cluster.x - cam.x) * zoomX : cluster.x;
+    const y = screenSpace ? (cluster.y - cam.y) * zoomY : cluster.y;
     viewClusters.set(id, {
       ...cluster,
-      x: (cluster.x - cam.x) * zoomX,
-      y: (cluster.y - cam.y) * zoomY,
-      radius: cluster.radius * zoom,
+      x,
+      y,
+      radius: screenSpace ? cluster.radius * zoom : cluster.radius,
+      shipPad: screenSpace ? 12 * zoom : 12,
       mapX: cluster.x,
       mapY: cluster.y,
     });
   }
   const obstacles = [];
   const labels = [];
-  const bounds = {
-    minX: LABEL_EDGE_MARGIN,
-    minY: LABEL_EDGE_MARGIN,
-    maxX: VIEW_WIDTH - LABEL_EDGE_MARGIN,
-    maxY: VIEW_HEIGHT - LABEL_EDGE_MARGIN,
+  const bounds = closeUp
+    ? {
+        minX: cam.x + LABEL_EDGE_MARGIN,
+        minY: cam.y + LABEL_EDGE_MARGIN,
+        maxX: cam.x + cam.width - LABEL_EDGE_MARGIN,
+        maxY: cam.y + cam.height - LABEL_EDGE_MARGIN,
+      }
+    : {
+        minX: LABEL_EDGE_MARGIN,
+        minY: LABEL_EDGE_MARGIN,
+        maxX: VIEW_WIDTH - LABEL_EDGE_MARGIN,
+        maxY: VIEW_HEIGHT - LABEL_EDGE_MARGIN,
+      };
+  const anchorAllowed = (point, pad) => {
+    if (closeUp) {
+      return (
+        point.x >= cam.x &&
+        point.x <= cam.x + cam.width &&
+        point.y >= cam.y &&
+        point.y <= cam.y + cam.height
+      );
+    }
+    if (screenSpace) {
+      return (
+        point.x >= bounds.minX - pad &&
+        point.x <= bounds.maxX + pad &&
+        point.y >= bounds.minY - pad &&
+        point.y <= bounds.maxY + pad
+      );
+    }
+    return true;
   };
-  const viewRect = bounds;
-  const visible = (point, pad) =>
-    point.x >= viewRect.minX - pad &&
-    point.x <= viewRect.maxX + pad &&
-    point.y >= viewRect.minY - pad &&
-    point.y <= viewRect.maxY + pad;
 
   if (!hideHud) {
     const hud = hudLayout(state, scale);
     for (const rect of hud.rects) {
-      obstacles.push({
-        kind: 'rect',
-        minX: rect.minX,
-        minY: rect.minY,
-        maxX: rect.maxX,
-        maxY: rect.maxY,
-      });
+      let mapped = rect;
+      if (!screenSpace) {
+        mapped = {
+          minX: cam.x + (rect.minX * cam.width) / VIEW_WIDTH,
+          minY: cam.y + (rect.minY * cam.height) / VIEW_HEIGHT,
+          maxX: cam.x + (rect.maxX * cam.width) / VIEW_WIDTH,
+          maxY: cam.y + (rect.maxY * cam.height) / VIEW_HEIGHT,
+        };
+      }
+      obstacles.push({ kind: 'rect', ...mapped });
     }
   }
 
+  const relaxOrbits = badgeScale > 2.01;
   for (const info of viewPlanets.list) {
-    const circle = {
-      kind: 'circle',
-      x: info.center.x,
-      y: info.center.y,
-      r: info.orbitClear,
-      planetId: info.id,
-    };
-    if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
+    if (relaxOrbits) {
+      const half = info.radius + 1;
+      obstacles.push({
+        kind: 'rect',
+        ...rectFromCenter(info.center.x, info.center.y, half * 2, half * 2),
+        planetId: info.id,
+      });
+    } else {
+      const circle = {
+        kind: 'circle',
+        x: info.center.x,
+        y: info.center.y,
+        r: info.orbitClear,
+        planetId: info.id,
+      };
+      if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
+    }
   }
-  for (const [id, cluster] of viewClusters.entries()) {
-    const circle = {
-      kind: 'circle',
-      x: cluster.x,
-      y: cluster.y,
-      r: cluster.radius + 12 * zoom + 4,
-      fleetId: id,
-    };
-    if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
+  if (!relaxOrbits) {
+    for (const [id, cluster] of viewClusters.entries()) {
+      const circle = {
+        kind: 'circle',
+        x: cluster.x,
+        y: cluster.y,
+        r: cluster.radius + cluster.shipPad + 4,
+        fleetId: id,
+      };
+      if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
+    }
   }
 
   // Planet own counts first, then attacker counts, then flying fleets.
   for (const info of viewPlanets.list) {
-    if (!visible(info.center, 8 * badgeScale)) continue;
+    if (!anchorAllowed(info.center, 8 * badgeScale)) continue;
     const planet = info.planet;
     const text = countText(planet.ships);
     const metrics = badgeMetrics(text, PLANET_BADGE, badgeScale, 'planet');
@@ -911,7 +960,7 @@ export function layoutMarks({
   }
 
   for (const info of viewPlanets.list) {
-    if (!visible(info.center, 8 * badgeScale)) continue;
+    if (!anchorAllowed(info.center, 8 * badgeScale)) continue;
     const list = attackers.get(info.id) || [];
     for (const group of list) {
       const text = countText(group.count);
@@ -962,13 +1011,15 @@ export function layoutMarks({
     const mapAnchor = clusters.has(fleet.id)
       ? { x: clusters.get(fleet.id).x, y: clusters.get(fleet.id).y }
       : worldToCanvas(state, fleet.x, fleet.y);
-    const anchor = {
-      x: (mapAnchor.x - cam.x) * zoomX,
-      y: (mapAnchor.y - cam.y) * zoomY,
-    };
-    if (!visible(anchor, 18 * badgeScale)) continue;
+    const anchor = screenSpace
+      ? {
+          x: (mapAnchor.x - cam.x) * zoomX,
+          y: (mapAnchor.y - cam.y) * zoomY,
+        }
+      : mapAnchor;
+    if (!anchorAllowed(anchor, 18 * badgeScale)) continue;
     const clusterRadius = cluster
-      ? cluster.radius + 12 * zoom
+      ? cluster.radius + cluster.shipPad
       : 12 * zoom;
     const clearRadius = clusterRadius + 4;
     const text = countText(fleet.count);
@@ -1047,6 +1098,10 @@ export function layoutMarks({
     attacksByKey: attacksOut,
     fleetsById: fleetsOut,
   };
+}
+
+export function layoutMarks(args = {}) {
+  return computeLayout({ ...(args || {}), space: 'map' });
 }
 
 function traceOwnerShape(ctx, shape, apothem) {
@@ -1672,7 +1727,7 @@ function drawHud(ctx, state, layout) {
   ctx.restore();
 }
 
-function sendCountFor(state, sourceId) {
+export function sendCountFor(state, sourceId) {
   const planet = state.planets.find((p) => p.id === sourceId);
   if (!planet) return 0;
   let total = 0;
@@ -2041,13 +2096,14 @@ export function createMarks(canvas) {
     const cam = sanitizeCamera(camera);
     const hideHud =
       Boolean(safeView.look) || Boolean(camera && camera.look === true);
-    const layout = layoutMarks({
+    const layout = computeLayout({
       state,
       flight,
       view: safeView,
       labelScale,
       hideHud,
       camera: cam,
+      space: 'screen',
     });
     const W = canvas.width;
     const H = canvas.height;
