@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-import { createMatch, step, winner } from '../game/rules/world.js';
+import {
+  createMatch,
+  step,
+  winner,
+  raiseShield,
+  SHIELD_TICKS,
+  SHIELD_RECHARGE_TICKS,
+  SHIELD_MAX_CHARGES,
+} from '../game/rules/world.js';
 import { autoOrders } from '../game/rules/rival.js';
 import { createFlight } from '../game/draw/flight.js';
 import {
@@ -1261,5 +1269,388 @@ test('reduced motion skips the simple-look flash rings', () => {
     normal.calls,
     withoutEffects.calls,
     'normal motion still shows the live capture and death effects',
+  );
+});
+
+const SHIELD_RIM = '#63ccff';
+const SHIELD_CORE = '#e6faff';
+const SHIELD_REFUSE = '#ff7a5c';
+const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+
+function shieldScene(ticks = 2490) {
+  const state = createMatch({ seed: 1 });
+  for (let i = 0; i < ticks; i += 1) {
+    step(state, autoOrders(state));
+    if (state.tick === 2370) raiseShield(state, 2);
+  }
+  return state;
+}
+
+function fallbackShieldGeometry(state, planetId, labelScale = 1) {
+  const scale = boardScale(state);
+  const planet = state.planets.find((candidate) => candidate.id === planetId);
+  const radius = planet.radius * scale;
+  const ringScale = Math.min(1.65, Math.max(1, Math.sqrt(labelScale)));
+  return {
+    planet,
+    center: worldToCanvas(state, planet.x, planet.y),
+    ringScale,
+    radius: radius + 50 * ringScale,
+  };
+}
+
+function strokeRecords(calls) {
+  const out = [];
+  let strokeStyle = '';
+  let lineWidth = 1;
+  let lastArc = null;
+  let lastMove = null;
+  let segments = [];
+  for (const call of calls) {
+    if (call.startsWith('set strokeStyle(')) {
+      strokeStyle = call.slice(call.indexOf('(') + 1, -1);
+    } else if (call.startsWith('set lineWidth(')) {
+      lineWidth = Number(call.slice(call.indexOf('(') + 1, -1));
+    } else if (call.startsWith('arc(')) {
+      const [x, y, r, start, end] = call
+        .slice(call.indexOf('(') + 1, -1)
+        .split(',')
+        .map(Number);
+      lastArc = { kind: 'arc', x, y, r, start, end };
+    } else if (call.startsWith('moveTo(')) {
+      const [x, y] = call
+        .slice(call.indexOf('(') + 1, -1)
+        .split(',')
+        .map(Number);
+      lastMove = { x, y };
+    } else if (call.startsWith('lineTo(')) {
+      const [x, y] = call
+        .slice(call.indexOf('(') + 1, -1)
+        .split(',')
+        .map(Number);
+      if (lastMove) {
+        segments.push({ kind: 'segment', from: lastMove, to: { x, y } });
+        lastMove = { x, y };
+      }
+    } else if (call === 'beginPath()') {
+      lastArc = null;
+      lastMove = null;
+      segments = [];
+    } else if (call === 'stroke()') {
+      if (lastArc) out.push({ ...lastArc, strokeStyle, lineWidth });
+      for (const segment of segments) {
+        out.push({ ...segment, strokeStyle, lineWidth });
+      }
+      lastArc = null;
+      segments = [];
+    }
+  }
+  return out;
+}
+
+test('simple fallback draws a raised shield, its seconds readout and paced hit reaction', () => {
+  const state = shieldScene(2490);
+  const shield = fallbackShieldGeometry(state, 2, 1);
+  const ctx = new FakeContext2D();
+  draw(ctx, state, { labelScale: 1 });
+  const strokes = strokeRecords(ctx.calls);
+  const atRing = strokes.filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shield.center.x) < 0.01 &&
+      Math.abs(stroke.y - shield.center.y) < 0.01 &&
+      Math.abs(stroke.r - shield.radius) < 0.01,
+  );
+  assert.ok(atRing.length >= 4, 'the raised shield is a layered bubble');
+  const ratio = state.planets[2].shieldTicks / SHIELD_TICKS;
+  assert.ok(ratio > 0.8 && ratio < 0.9, 'the scene opens with most of the shield left');
+  assert.ok(
+    atRing.some(
+      (stroke) =>
+        Math.abs(stroke.start + Math.PI / 2) < 1e-5 &&
+        Math.abs(stroke.end - stroke.start - Math.PI * 2 * ratio) < 1e-3 &&
+        stroke.strokeStyle === SHIELD_CORE,
+    ),
+    'the duration arc matches shieldTicks',
+  );
+  assert.ok(
+    atRing.some((stroke) => stroke.strokeStyle === SHIELD_RIM),
+    'the bubble rim is drawn in the cool shield colour',
+  );
+  assert.ok(
+    ctx.calls.some((call) => call.startsWith('fillText(13s,')),
+    'the seconds left are written by the planet',
+  );
+
+  const shorter = structuredClone(state);
+  shorter.planets[2].shieldTicks = 300;
+  const shortCtx = new FakeContext2D();
+  draw(shortCtx, shorter, { labelScale: 1 });
+  assert.ok(shortCtx.calls.some((call) => call.startsWith('fillText(5s,')));
+  const shortArc = strokeRecords(shortCtx.calls).filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shield.center.x) < 0.01 &&
+      Math.abs(stroke.y - shield.center.y) < 0.01 &&
+      Math.abs(stroke.r - shield.radius) < 0.01 &&
+      Math.abs(stroke.start + Math.PI / 2) < 1e-5 &&
+      Math.abs(stroke.end - stroke.start - Math.PI * 2 * (300 / SHIELD_TICKS)) < 1e-3,
+  );
+  assert.ok(shortArc.length > 0, 'a shorter shield leaves a shorter duration arc');
+
+  const busy = structuredClone(state);
+  busy.events = [];
+  for (let tick = 2370; tick <= 2490; tick += 1) {
+    busy.events.push({ type: 'shieldHit', planet: 2, owner: 0, tick });
+  }
+  const busyCtx = new FakeContext2D();
+  draw(busyCtx, busy, { labelScale: 1 });
+  const ripples = strokeRecords(busyCtx.calls).filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shield.center.x) < 0.01 &&
+      Math.abs(stroke.y - shield.center.y) < 0.01 &&
+      stroke.r > shield.radius + 0.01,
+  );
+  assert.ok(ripples.length >= 1 && ripples.length <= 1, 'one paced impact ripple, never a stack');
+
+  const again = new FakeContext2D();
+  draw(again, state, { labelScale: 1 });
+  assert.deepEqual(again.calls, ctx.calls, 'the simple shield draw is deterministic');
+
+  const calmA = new FakeContext2D();
+  const calmB = new FakeContext2D();
+  draw(calmA, state, { labelScale: 1, reducedMotion: true });
+  draw(calmB, state, { labelScale: 1, reducedMotion: true, visualTick: 2510 });
+  assert.deepEqual(calmB.calls, calmA.calls, 'reduced motion keeps the hit calm and still');
+  assert.equal(
+    strokeRecords(calmA.calls).filter(
+      (stroke) =>
+        stroke.kind === 'arc' &&
+        Math.abs(stroke.x - shield.center.x) < 0.01 &&
+        Math.abs(stroke.y - shield.center.y) < 0.01 &&
+        stroke.r > shield.radius + 0.01,
+    ).length,
+    0,
+    'reduced motion drops the expanding impact ring',
+  );
+});
+
+test('simple fallback draws the hold arc, thickens for touch, and refuses a full hold', () => {
+  const state = createMatch({ seed: 1 });
+  const shield = fallbackShieldGeometry(state, 2, 1);
+  const { center, radius } = shield;
+  const boundary = -Math.PI / 2;
+
+  const mouse = new FakeContext2D();
+  draw(mouse, state, {
+    labelScale: 1,
+    hold: { planetId: 2, progress: 0.5, canRaise: true },
+  });
+  const mouseStrokes = strokeRecords(mouse.calls);
+  const progress = mouseStrokes.filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - center.x) < 0.01 &&
+      Math.abs(stroke.y - center.y) < 0.01 &&
+      Math.abs(stroke.r - radius) < 0.01 &&
+      Math.abs(stroke.start - boundary) < 1e-5 &&
+      Math.abs(stroke.end - (boundary + Math.PI)) < 1e-3,
+  );
+  assert.ok(
+    progress.some((stroke) => stroke.strokeStyle === SHIELD_CORE),
+    'the hold arc follows progress in the success colour',
+  );
+  const coreWidth = Math.max(
+    ...progress
+      .filter((stroke) => stroke.strokeStyle === SHIELD_CORE)
+      .map((stroke) => stroke.lineWidth),
+  );
+  assert.ok(coreWidth > 0);
+
+  const touch = new FakeContext2D();
+  draw(touch, state, {
+    labelScale: 1,
+    touch: true,
+    hold: { planetId: 2, progress: 0.5, canRaise: true },
+  });
+  const touchWidth = Math.max(
+    ...strokeRecords(touch.calls)
+      .filter(
+        (stroke) =>
+          stroke.kind === 'arc' &&
+          Math.abs(stroke.x - center.x) < 0.01 &&
+          Math.abs(stroke.y - center.y) < 0.01 &&
+          Math.abs(stroke.r - radius) < 0.01 &&
+          Math.abs(stroke.start - boundary) < 1e-5 &&
+          Math.abs(stroke.end - (boundary + Math.PI)) < 1e-3 &&
+          stroke.strokeStyle === SHIELD_CORE,
+      )
+      .map((stroke) => stroke.lineWidth),
+  );
+  assert.ok(touchWidth > coreWidth * 1.25, 'the touch hold ring is thicker');
+
+  const refused = new FakeContext2D();
+  draw(refused, state, {
+    labelScale: 1,
+    hold: { planetId: 2, progress: 1, canRaise: false },
+  });
+  const refusedStrokes = strokeRecords(refused.calls);
+  const ringRefusals = refusedStrokes.filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - center.x) < 0.01 &&
+      Math.abs(stroke.y - center.y) < 0.01 &&
+      Math.abs(stroke.r - radius) < 0.01,
+  );
+  assert.ok(
+    ringRefusals.some((stroke) => stroke.strokeStyle === SHIELD_REFUSE),
+    'refusal draws a warm broken ring',
+  );
+  assert.ok(
+    ringRefusals.every((stroke) => stroke.strokeStyle !== SHIELD_CORE),
+    'a refused hold never uses the success colour',
+  );
+  assert.ok(
+    ringRefusals.filter((stroke) => stroke.strokeStyle === SHIELD_REFUSE).length >= 8,
+    'the refusal ring is broken into segments',
+  );
+  const arms = refusedStrokes.filter(
+    (stroke) =>
+      stroke.kind === 'segment' && stroke.strokeStyle === SHIELD_REFUSE_LIGHT,
+  );
+  assert.ok(
+    arms.some(
+      (arm) =>
+        Math.abs(arm.to.x - arm.from.x - (arm.to.y - arm.from.y)) < 1e-4,
+    ),
+    'a refused full hold draws one diagonal arm of a cross',
+  );
+  assert.ok(
+    arms.some(
+      (arm) =>
+        Math.abs(arm.to.x - arm.from.x + (arm.to.y - arm.from.y)) < 1e-4,
+    ),
+    'a refused full hold draws the crossing arm',
+  );
+  const crossArm = arms.find(
+    (arm) => Math.abs(arm.to.x - arm.from.x - (arm.to.y - arm.from.y)) < 1e-4,
+  );
+  assert.ok(
+    Math.abs((crossArm.from.y + crossArm.to.y) / 2 - (center.y - radius)) < 4,
+    'the refusal cross sits on the top of the ring',
+  );
+});
+
+test('simple fallback shield bank shows charges and recharge and hides in a look', () => {
+  const state = shieldScene(2490);
+  const ctx = new FakeContext2D();
+  draw(ctx, state, { labelScale: 1 });
+  assert.ok(
+    ctx.calls.some((call) => call.startsWith('fillText(SHIELD,')),
+    'the bank names itself',
+  );
+  const geo = new GeometryContext2D();
+  draw(geo, state, { labelScale: 1 });
+  const bankArea = (shape) => shape.maxX < 220 && shape.maxY < 120;
+  const bankCores = geo.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' && shape.style === SHIELD_CORE && bankArea(shape),
+  );
+  assert.equal(bankCores.length, state.shieldBank[0].charges, 'one bright pip per charge');
+  const partials = geo.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' && shape.style === SHIELD_RIM && bankArea(shape),
+  );
+  assert.equal(partials.length, 1, 'the next charge shows one partial fill');
+  const expected =
+    state.shieldBank[0].rechargeTicks / SHIELD_RECHARGE_TICKS;
+  const pipR = 7.2;
+  const fillHeight = partials[0].maxY - partials[0].minY;
+  assert.ok(
+    Math.abs(fillHeight - pipR * 1.24 * expected) < 0.8,
+    'the partial pip fill follows rechargeTicks',
+  );
+
+  const full = structuredClone(state);
+  full.shieldBank[0] = { charges: SHIELD_MAX_CHARGES, rechargeTicks: 0 };
+  const fullGeo = new GeometryContext2D();
+  draw(fullGeo, full, { labelScale: 1 });
+  const fullCores = fullGeo.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' && shape.style === SHIELD_CORE && bankArea(shape),
+  );
+  assert.equal(fullCores.length, SHIELD_MAX_CHARGES, 'three charges show three full pips');
+  const fullPartials = fullGeo.shapes.filter(
+    (shape) =>
+      shape.kind === 'fill' &&
+      shape.style === SHIELD_RIM &&
+      bankArea(shape) &&
+      shape.maxY > shape.minY + 1,
+  );
+  assert.equal(fullPartials.length, 0, 'no recharge fill shows at three charges');
+
+  const look = new FakeContext2D();
+  draw(look, state, { labelScale: 1, look: { x: 250, y: 200, width: 400 } });
+  assert.equal(
+    look.calls.some((call) => call.startsWith('fillText(SHIELD,')),
+    false,
+    'the shield bank hides in a close-up look',
+  );
+  const shield = fallbackShieldGeometry(state, 2, 1);
+  assert.ok(
+    strokeRecords(look.calls).some(
+      (stroke) =>
+        stroke.kind === 'arc' &&
+        Math.abs(stroke.x - shield.center.x) < 0.01 &&
+        Math.abs(stroke.y - shield.center.y) < 0.01 &&
+        Math.abs(stroke.r - shield.radius) < 0.01 &&
+        stroke.strokeStyle === SHIELD_CORE,
+    ),
+    'the raised shield still draws in the look',
+  );
+});
+
+test('idle or absent shield fields leave every simple-look drawing call unchanged', () => {
+  const base = createMatch({ seed: 1 });
+  const stripped = structuredClone(base);
+  delete stripped.shieldBank;
+  for (const planet of stripped.planets) delete planet.shieldTicks;
+  for (const view of [
+    {},
+    { labelScale: 1.4 },
+    { labelScale: 1.4, touch: true },
+    { labelScale: 1, hold: null },
+  ]) {
+    const withFields = new FakeContext2D();
+    const withoutFields = new FakeContext2D();
+    draw(withFields, base, view);
+    draw(withoutFields, stripped, view);
+    assert.deepEqual(
+      withoutFields.calls,
+      withFields.calls,
+      `idle shield fields must not add drawing calls (${JSON.stringify(view)})`,
+    );
+  }
+
+  const { state, flight } = replaySceneWithFlight(4270);
+  const strippedBody = structuredClone(state);
+  delete strippedBody.shieldBank;
+  for (const planet of strippedBody.planets) delete planet.shieldTicks;
+  const bodyView = {
+    bodies: flight.bodies,
+    shots: flight.shots,
+    events: flight.events,
+    visualTick: flight.tick,
+    labelScale: 1.4,
+  };
+  const withBody = new FakeContext2D();
+  const withoutBody = new FakeContext2D();
+  draw(withBody, state, bodyView);
+  draw(withoutBody, strippedBody, bodyView);
+  assert.deepEqual(
+    withoutBody.calls,
+    withBody.calls,
+    'body drawing is unchanged while no shield is up or held',
   );
 });

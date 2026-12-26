@@ -49,6 +49,12 @@
 import { getShipKind } from './ships/index.js';
 import { ORBIT_RINGS, ringRadius } from './draw/flight.js';
 import {
+  SHIELD_MAX_CHARGES,
+  SHIELD_RECHARGE_TICKS,
+  SHIELD_TICKS,
+  TICK_RATE,
+} from './rules/world.js';
+import {
   BACKGROUND,
   BACKGROUND_GLOW,
   STAR_COLORS,
@@ -60,6 +66,7 @@ import {
   NEUTRAL,
   NEUTRAL_DARK,
   TEXT,
+  TEXT_MUTED,
   OUTLINE,
   BADGE_FILL,
   SHIP_PLATE_FILL,
@@ -121,6 +128,17 @@ const FLIGHT_LAUNCH_TICKS = 30;
 const FLIGHT_BUILD_TICKS = 28;
 const FLIGHT_DEATH_TICKS = 48;
 const FLIGHT_SHOT_TICKS = 12;
+const SHIELD_CORE = '#e6faff';
+const SHIELD_RIM = '#63ccff';
+const SHIELD_GLOW = '#2b9fe0';
+const SHIELD_REFUSE = '#ff7a5c';
+const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+const SHIELD_HIT_PERIOD = 10;
+const SHIELD_HIT_PHASE = 4;
+const SHIELD_HUD_HEIGHT = 26;
+const SHIELD_HUD_PIP = 7.2;
+const SHIELD_HUD_GAP = 4.8;
+const SHIELD_HUD_PADDING = 9;
 
 function boardTransform(state) {
   const rawBoard = state && state.board ? state.board : null;
@@ -248,7 +266,44 @@ function drawBoard(ctx, state, safeView) {
     );
   }
 
-  const labelLayout = placeCountLabels(ctx, state, transform, orbitLayout, labelScale);
+  const shieldUi = hasShieldUi(state, safeView);
+  const hold = shieldUi ? readHold(safeView, state) : null;
+  const hideBank = Boolean(sanitizeLook(safeView.look));
+  const visualTick = Number.isFinite(Number(safeView.visualTick))
+    ? Number(safeView.visualTick)
+    : state.tick;
+  const reducedMotion = safeView.reducedMotion === true;
+  const shieldRings = [];
+  const shieldBank = shieldUi && !hideBank
+    ? shieldBankMetrics(ctx, state, labelScale)
+    : null;
+  const extraObstacles = [];
+  if (shieldUi) {
+    if (shieldBank) extraObstacles.push(shieldBank.rect);
+    for (const planet of state.planets) {
+      if (shieldTicksOf(planet) <= 0) continue;
+      const center = worldToCanvas(state, planet.x, planet.y);
+      const radius = planet.radius * transform.scale;
+      const shieldRadius = shieldRadiusFor(
+        planet,
+        radius,
+        transform.scale,
+        labelScale,
+      );
+      const pill = shieldTimePillMetrics(ctx, planet, center, shieldRadius, labelScale);
+      extraObstacles.push(pill.rect);
+      shieldRings.push({ planet, center, radius: shieldRadius, pill });
+    }
+  }
+
+  const labelLayout = placeCountLabels(
+    ctx,
+    state,
+    transform,
+    orbitLayout,
+    labelScale,
+    extraObstacles,
+  );
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -269,6 +324,44 @@ function drawBoard(ctx, state, safeView) {
   drawFlightFleets(ctx, state, transform, labelLayout);
   drawDeathFeedback(ctx, state, transform);
 
+  if (shieldUi) {
+    for (const ring of shieldRings) {
+      drawFallbackRaisedShield(
+        ctx,
+        state,
+        ring.planet,
+        ring.center,
+        ring.radius,
+        labelScale,
+        visualTick,
+        reducedMotion,
+      );
+    }
+    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.pill);
+    if (hold) {
+      const planet = state.planets.find((candidate) => candidate.id === hold.planetId);
+      if (planet) {
+        const center = worldToCanvas(state, planet.x, planet.y);
+        const radius = shieldRadiusFor(
+          planet,
+          planet.radius * transform.scale,
+          transform.scale,
+          labelScale,
+        );
+        drawFallbackShieldHold(
+          ctx,
+          center.x,
+          center.y,
+          radius,
+          hold.progress,
+          hold.canRaise,
+          touch,
+          shieldRingScaleFor(labelScale),
+        );
+      }
+    }
+  }
+
   for (const planet of state.planets) {
     const label = labelLayout.planets.get(planet.id);
     if (!label) continue;
@@ -280,6 +373,8 @@ function drawBoard(ctx, state, safeView) {
       accent: label.accent,
     });
   }
+
+  if (shieldBank) drawFallbackShieldBank(ctx, shieldBank);
 
   drawDragLines(
     ctx,
@@ -302,6 +397,396 @@ function drawBoard(ctx, state, safeView) {
   );
 
   ctx.restore();
+}
+
+function drawFallbackRaisedShield(
+  ctx,
+  state,
+  planet,
+  center,
+  radius,
+  labelScale,
+  tick,
+  reducedMotion,
+) {
+  const shieldTicks = shieldTicksOf(planet);
+  if (!(shieldTicks > 0)) return;
+  const ratio = clamp(shieldTicks / SHIELD_TICKS, 0, 1);
+  const ringScale = shieldRingScaleFor(labelScale);
+  const hit = shieldHitFor(state, planet.id, tick, reducedMotion);
+  const displayTick = Number.isFinite(Number(tick)) ? Number(tick) : 0;
+  const beat =
+    ((displayTick + planet.id * 3 + SHIELD_HIT_PHASE) % SHIELD_HIT_PERIOD) /
+    SHIELD_HIT_PERIOD;
+  const pulse =
+    hit.live && !reducedMotion ? hit.strength * (1 - beat) * (1 - beat) : 0;
+  const steady = reducedMotion && hit.active ? 0.35 : 0;
+  const x = center.x;
+  const y = center.y;
+  const r = radius;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fillStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.05 + 0.05 * pulse + 0.02 * steady;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = SHIELD_GLOW;
+  ctx.globalAlpha = 0.2 + 0.34 * pulse + 0.1 * steady;
+  ctx.lineWidth = 12 * ringScale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.28 + 0.3 * pulse;
+  ctx.lineWidth = 6.2 * ringScale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.78;
+  ctx.lineWidth = 4.2 * ringScale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.42 + 0.25 * pulse + steady;
+  ctx.lineWidth = 1.5 * ringScale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(1, r - 4.6 * ringScale), 0, TAU);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.2 + 0.18 * pulse + 0.12 * steady;
+  ctx.lineWidth = 1 * ringScale;
+  ctx.stroke();
+
+  const sunBearing = -2.31;
+  ctx.beginPath();
+  ctx.arc(
+    x,
+    y,
+    Math.max(1, r - 3.2 * ringScale),
+    sunBearing - 0.42,
+    sunBearing + 0.42,
+  );
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.5 + 0.25 * pulse;
+  ctx.lineWidth = 2.4 * ringScale;
+  ctx.stroke();
+
+  const start = -Math.PI / 2;
+  const end = start + TAU * ratio;
+  ctx.beginPath();
+  ctx.arc(x, y, r, start, end);
+  ctx.strokeStyle = SHIELD_GLOW;
+  ctx.globalAlpha = 0.62;
+  ctx.lineWidth = 9.5 * ringScale;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, r, start, end);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 3.3 * ringScale;
+  ctx.stroke();
+  const capX = x + Math.cos(end) * r;
+  const capY = y + Math.sin(end) * r;
+  ctx.beginPath();
+  ctx.arc(capX, capY, 4.4 * ringScale, 0, TAU);
+  ctx.fillStyle = OUTLINE;
+  ctx.globalAlpha = 0.92;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(capX, capY, 2.8 * ringScale, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  if (pulse > 0.008) {
+    const rippleR = r + (2 + beat * 12) * ringScale;
+    ctx.beginPath();
+    ctx.arc(x, y, rippleR, 0, TAU);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.86 * pulse;
+    ctx.lineWidth = (3.4 - 1.6 * beat) * ringScale;
+    ctx.stroke();
+    const pulseIndex = Math.floor(
+      (displayTick + planet.id * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
+    );
+    const bearing =
+      -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
+    const half = 0.38 + 0.26 * (1 - beat);
+    ctx.beginPath();
+    ctx.arc(x, y, r, bearing - half, bearing + half);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.6 * pulse;
+    ctx.lineWidth = 13 * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, r, bearing - half * 0.85, bearing + half * 0.85);
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.98 * pulse;
+    ctx.lineWidth = (5.2 - 1.6 * beat) * ringScale;
+    ctx.stroke();
+    const ix = x + Math.cos(bearing) * r;
+    const iy = y + Math.sin(bearing) * r;
+    const nx = -Math.sin(bearing);
+    const ny = Math.cos(bearing);
+    const ax = Math.cos(bearing);
+    const ay = Math.sin(bearing);
+    const reach = (5 + beat * 6) * ringScale;
+    const spur = (5.5 - 2.5 * beat) * ringScale;
+    ctx.beginPath();
+    ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
+    ctx.lineTo(ix + ax * reach + nx * spur, iy + ay * reach + ny * spur);
+    ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
+    ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.85 * pulse;
+    ctx.lineWidth = 4.4 * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
+    ctx.lineTo(ix + ax * reach + nx * spur, iy + ay * reach + ny * spur);
+    ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
+    ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.95 * pulse;
+    ctx.lineWidth = 2.2 * ringScale;
+    ctx.stroke();
+  } else if (steady > 0) {
+    const bearing = -Math.PI / 2 + ((planet.id * 1.7) % TAU);
+    ctx.beginPath();
+    ctx.arc(x, y, r, bearing - 0.42, bearing + 0.42);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 3.6 * ringScale;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFallbackShieldHold(
+  ctx,
+  x,
+  y,
+  radius,
+  progress,
+  canRaise,
+  touch,
+  ringScale,
+) {
+  const thick = touch ? 1.55 : 1;
+  const bright = canRaise ? SHIELD_CORE : SHIELD_REFUSE_LIGHT;
+  const start = -Math.PI / 2;
+  const end = start + TAU * progress;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.82;
+  ctx.lineWidth = 7.2 * ringScale * thick;
+  ctx.stroke();
+
+  if (canRaise) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.26;
+    ctx.lineWidth = 3.4 * ringScale * thick;
+    ctx.stroke();
+    if (progress > 0.0005) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, start, end);
+      ctx.strokeStyle = SHIELD_GLOW;
+      ctx.globalAlpha = 0.42;
+      ctx.lineWidth = 10 * ringScale * thick;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, radius, start, end);
+      ctx.strokeStyle = SHIELD_CORE;
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = 3.8 * ringScale * thick;
+      ctx.stroke();
+      const cx = x + Math.cos(end) * radius;
+      const cy = y + Math.sin(end) * radius;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.8 * ringScale * thick, 0, TAU);
+      ctx.fillStyle = OUTLINE;
+      ctx.globalAlpha = 0.92;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.7 * ringScale * thick, 0, TAU);
+      ctx.fillStyle = SHIELD_CORE;
+      ctx.globalAlpha = 1;
+      ctx.fill();
+    }
+  } else {
+    const segments = 10;
+    const segAngle = TAU / segments;
+    const spanEnd = start + TAU * progress;
+    for (let i = 0; i < segments; i += 1) {
+      const a0 = start + i * segAngle + 0.1;
+      const a1 = a0 + segAngle * 0.62;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, a0, a1);
+      ctx.strokeStyle = SHIELD_REFUSE;
+      ctx.globalAlpha = 0.46;
+      ctx.lineWidth = 3.2 * ringScale * thick;
+      ctx.stroke();
+      if (progress > 0.0005) {
+        const lit0 = Math.max(a0, start);
+        const lit1 = Math.min(a1, spanEnd);
+        if (lit1 > lit0 + 1e-4) {
+          ctx.beginPath();
+          ctx.arc(x, y, radius, lit0, lit1);
+          ctx.strokeStyle = SHIELD_REFUSE;
+          ctx.globalAlpha = 0.8;
+          ctx.lineWidth = 8.4 * ringScale * thick;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(x, y, radius, lit0, lit1);
+          ctx.strokeStyle = bright;
+          ctx.globalAlpha = 0.98;
+          ctx.lineWidth = 3.2 * ringScale * thick;
+          ctx.stroke();
+        }
+      }
+    }
+    if (progress >= 0.999) {
+      const markX = x;
+      const markY = y - radius;
+      const size = 8.2 * ringScale * thick;
+      ctx.beginPath();
+      ctx.arc(markX, markY, size * 1.4, 0, TAU);
+      ctx.fillStyle = 'rgba(12, 4, 4, 0.94)';
+      ctx.globalAlpha = 1;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(markX - size, markY - size);
+      ctx.lineTo(markX + size, markY + size);
+      ctx.moveTo(markX + size, markY - size);
+      ctx.lineTo(markX - size, markY + size);
+      ctx.strokeStyle = OUTLINE;
+      ctx.globalAlpha = 0.96;
+      ctx.lineWidth = 4 * ringScale * thick;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(markX - size, markY - size);
+      ctx.lineTo(markX + size, markY + size);
+      ctx.moveTo(markX + size, markY - size);
+      ctx.lineTo(markX - size, markY + size);
+      ctx.strokeStyle = SHIELD_REFUSE_LIGHT;
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 2.4 * ringScale * thick;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFallbackShieldPip(ctx, slot) {
+  const { x, y, r } = slot;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fillStyle = 'rgba(2, 6, 14, 0.94)';
+  ctx.globalAlpha = 1;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = Math.max(2.2, r * 0.52);
+  ctx.stroke();
+  if (slot.filled) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.98;
+    ctx.lineWidth = Math.max(1.4, r * 0.34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.6, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.96;
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = slot.fill > 0 ? 0.75 : 0.44;
+    ctx.lineWidth = Math.max(1.3, r * 0.24);
+    ctx.stroke();
+    if (slot.fill > 0) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + TAU * slot.fill);
+      ctx.strokeStyle = SHIELD_RIM;
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = Math.max(1.8, r * 0.4);
+      ctx.stroke();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.62, 0, TAU);
+      ctx.clip();
+      const fillHeight = r * 1.24 * slot.fill;
+      const top = y + r * 0.62 - fillHeight;
+      ctx.beginPath();
+      ctx.moveTo(x - r, top);
+      ctx.lineTo(x + r, top);
+      ctx.lineTo(x + r, y + r * 0.62);
+      ctx.lineTo(x - r, y + r * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = SHIELD_RIM;
+      ctx.globalAlpha = 0.44;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFallbackShieldBank(ctx, bank) {
+  if (!bank) return;
+  ctx.save();
+  traceRoundedRect(ctx, bank.x, bank.y, bank.width, bank.height, bank.height / 2);
+  ctx.fillStyle = 'rgba(3, 8, 16, 0.86)';
+  ctx.fill();
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = bank.charges > 0 ? 0.66 : 0.34;
+  ctx.lineWidth = 1.2 * bank.labelScale;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  for (const slot of bank.slots) drawFallbackShieldPip(ctx, slot);
+  ctx.font = bank.font;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = bank.charges > 0 ? SHIELD_CORE : TEXT_MUTED;
+  ctx.fillText(bank.label, bank.labelX, bank.labelY + 0.5);
+  ctx.restore();
+}
+
+function drawFallbackShieldTime(ctx, pill) {
+  drawPill(ctx, pill.text, pill.x, pill.y, {
+    font: pill.font,
+    height: pill.height,
+    paddingX: pill.paddingX,
+    width: pill.width,
+    accent: SHIELD_RIM,
+    textColor: SHIELD_CORE,
+  });
 }
 
 function hashUnit(seed, index, salt) {
@@ -341,6 +826,170 @@ function ownerLight(owner) {
 
 function ownerDark(owner) {
   return owner === 0 || owner === 1 ? SIDE_COLORS_DARK[owner] : NEUTRAL_DARK;
+}
+
+function shieldTicksOf(planet) {
+  const ticks = Number(planet && planet.shieldTicks);
+  return Number.isFinite(ticks) && ticks > 0 ? ticks : 0;
+}
+
+function shieldSecondsOf(planet) {
+  return Math.max(1, Math.ceil(shieldTicksOf(planet) / TICK_RATE));
+}
+
+function shieldRingScaleFor(labelScale) {
+  return clamp(Math.sqrt(labelScale), 1, 1.65);
+}
+
+function shieldRadiusFor(planet, radius, transformScale, labelScale) {
+  void planet;
+  void transformScale;
+  return radius + 50 * shieldRingScaleFor(labelScale);
+}
+
+function lastShieldHitTick(state, planetId) {
+  if (!state || !Array.isArray(state.events)) return null;
+  let last = null;
+  for (const event of state.events) {
+    if (!event || event.type !== 'shieldHit' || event.planet !== planetId) continue;
+    const eventTick = Number(event.tick);
+    if (!Number.isFinite(eventTick)) continue;
+    if (last === null || eventTick > last) last = eventTick;
+  }
+  return last;
+}
+
+function shieldHitFor(state, planetId, tick, reducedMotion) {
+  const hitTick = lastShieldHitTick(state, planetId);
+  if (hitTick === null) return { active: false, strength: 0, live: false };
+  const rulesTick = Number.isFinite(Number(state.tick)) ? Number(state.tick) : tick;
+  const sinceRules = rulesTick - hitTick;
+  const active = sinceRules >= 0 && sinceRules <= SHIELD_HIT_PERIOD;
+  if (!active) return { active: false, strength: 0, live: false };
+  if (reducedMotion) return { active: true, strength: 1, live: false };
+  const sinceSeen = tick - hitTick;
+  const live = sinceSeen >= 0 && sinceSeen <= SHIELD_HIT_PERIOD + 4;
+  const strength = live
+    ? 1 - clamp(Math.max(0, sinceSeen) / (SHIELD_HIT_PERIOD + 2), 0, 1)
+    : 0;
+  return { active: true, strength, live };
+}
+
+function hasShieldUi(state, view) {
+  const planets = state && Array.isArray(state.planets) ? state.planets : [];
+  if (planets.some((planet) => shieldTicksOf(planet) > 0)) return true;
+  const hold = view && view.hold;
+  if (!hold || typeof hold !== 'object') return false;
+  return planets.some((planet) => planet && planet.id === hold.planetId);
+}
+
+function readHold(view, state) {
+  const hold = view && view.hold;
+  if (!hold || typeof hold !== 'object') return null;
+  const planet =
+    state && Array.isArray(state.planets)
+      ? state.planets.find((candidate) => candidate && candidate.id === hold.planetId)
+      : null;
+  if (!planet) return null;
+  return {
+    planetId: planet.id,
+    progress: clamp(Number(hold.progress) || 0, 0, 1),
+    canRaise: hold.canRaise === true,
+  };
+}
+
+function shieldBankMetrics(ctx, state, labelScale) {
+  const raw =
+    state && Array.isArray(state.shieldBank) ? state.shieldBank[0] : null;
+  if (!raw || !Number.isFinite(Number(raw.charges))) return null;
+  const charges = clamp(
+    Math.floor(Number(raw.charges)),
+    0,
+    SHIELD_MAX_CHARGES,
+  );
+  const rawRecharge = Number(raw.rechargeTicks);
+  const rechargeTicks = Number.isFinite(rawRecharge) ? Math.max(0, rawRecharge) : 0;
+  const recharge =
+    charges < SHIELD_MAX_CHARGES
+      ? clamp(rechargeTicks / SHIELD_RECHARGE_TICKS, 0, 1)
+      : 0;
+  const pipRadius = SHIELD_HUD_PIP * labelScale;
+  const gap = SHIELD_HUD_GAP * labelScale;
+  const pad = SHIELD_HUD_PADDING * labelScale;
+  const font = scaledFont(FONT_BADGE_SMALL, labelScale);
+  const label = 'SHIELD';
+  ctx.save();
+  ctx.font = font;
+  const labelW = ctx.measureText
+    ? ctx.measureText(label).width
+    : label.length * 7 * labelScale;
+  ctx.restore();
+  const slotsW =
+    SHIELD_MAX_CHARGES * pipRadius * 2 + (SHIELD_MAX_CHARGES - 1) * gap;
+  const width = pad * 2 + slotsW + gap + labelW;
+  const height = SHIELD_HUD_HEIGHT * labelScale;
+  const x = 14;
+  const y = 14;
+  const slotY = y + height / 2;
+  const slots = [];
+  for (let i = 0; i < SHIELD_MAX_CHARGES; i += 1) {
+    const filling = i === charges && charges < SHIELD_MAX_CHARGES;
+    slots.push({
+      x: x + pad + pipRadius + i * (pipRadius * 2 + gap),
+      y: slotY,
+      r: pipRadius,
+      filled: i < charges,
+      filling,
+      fill: filling ? recharge : 0,
+    });
+  }
+  const metrics = {
+    charges,
+    max: SHIELD_MAX_CHARGES,
+    rechargeTicks,
+    recharge,
+    slots,
+    label,
+    font,
+    labelScale,
+    labelSize: 12 * labelScale,
+    labelX: x + pad + slotsW + gap,
+    labelY: slotY,
+    x,
+    y,
+    width,
+    height,
+    rect: {
+      minX: x - 2,
+      minY: y - 2,
+      maxX: x + width + 2,
+      maxY: y + height + 2,
+    },
+  };
+  return metrics;
+}
+
+function shieldTimePillMetrics(ctx, planet, center, radius, labelScale) {
+  const text = `${shieldSecondsOf(planet)}s`;
+  const font = scaledFont(FONT_BADGE_SMALL, labelScale);
+  const height = 17 * labelScale;
+  const paddingX = 6 * labelScale;
+  const width = pillWidthFor(ctx, text, font, height, paddingX);
+  const y = clamp(
+    center.y - radius - height / 2 - 6 * labelScale,
+    height / 2 + 4,
+    VIEW_HEIGHT - height / 2 - 4,
+  );
+  return {
+    text,
+    font,
+    height,
+    paddingX,
+    width,
+    x: center.x,
+    y,
+    rect: rectFromCenter(center.x, y, width + 4, height + 4),
+  };
 }
 
 function traceOwnerShape(ctx, shape, radius) {
@@ -573,9 +1222,17 @@ function labelFallbackScore(rect, obstacles) {
   return score;
 }
 
-function placeCountLabels(ctx, state, transform, orbitLayout, labelScale) {
+function placeCountLabels(
+  ctx,
+  state,
+  transform,
+  orbitLayout,
+  labelScale,
+  extraObstacles = [],
+) {
   const obstacles = [];
   const labels = [];
+  for (const obstacle of extraObstacles) obstacles.push(obstacle);
 
   for (const planet of state.planets) {
     const center = worldToCanvas(state, planet.x, planet.y);
@@ -1731,6 +2388,33 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
     fleetClusters.set(fleetId, { x: cx, y: cy, radius, count: cluster.count });
   }
 
+  const shieldUi = hasShieldUi(state, view);
+  const hold = shieldUi ? readHold(view, state) : null;
+  const hideBank = Boolean(sanitizeLook(view && view.look));
+  const reducedMotion = view.reducedMotion === true;
+  const shieldRings = [];
+  const shieldBank = shieldUi && !hideBank
+    ? shieldBankMetrics(ctx, state, labelScale)
+    : null;
+  const extraObstacles = [];
+  if (shieldUi) {
+    if (shieldBank) extraObstacles.push(shieldBank.rect);
+    for (const planet of state.planets) {
+      if (shieldTicksOf(planet) <= 0) continue;
+      const info = planetsInfo.get(planet.id);
+      const shieldRadius = info.extent + 5 * shieldRingScaleFor(labelScale);
+      const pill = shieldTimePillMetrics(
+        ctx,
+        planet,
+        info.center,
+        shieldRadius,
+        labelScale,
+      );
+      extraObstacles.push(pill.rect);
+      shieldRings.push({ planet, center: info.center, radius: shieldRadius, pill });
+    }
+  }
+
   const labelLayout = placeBodyCountLabels(
     ctx,
     state,
@@ -1738,6 +2422,7 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
     fleetClusters,
     transform,
     labelScale,
+    extraObstacles,
   );
 
   ctx.save();
@@ -1794,6 +2479,37 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
   }
   drawFlightShots(ctx, state, view, byId, transform, visualTick);
 
+  if (shieldUi) {
+    for (const ring of shieldRings) {
+      drawFallbackRaisedShield(
+        ctx,
+        state,
+        ring.planet,
+        ring.center,
+        ring.radius,
+        labelScale,
+        visualTick,
+        reducedMotion,
+      );
+    }
+    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.pill);
+    if (hold) {
+      const info = planetsInfo.get(hold.planetId);
+      if (info) {
+        drawFallbackShieldHold(
+          ctx,
+          info.center.x,
+          info.center.y,
+          info.extent + 5 * shieldRingScaleFor(labelScale),
+          hold.progress,
+          hold.canRaise,
+          touch,
+          shieldRingScaleFor(labelScale),
+        );
+      }
+    }
+  }
+
   for (const planet of state.planets) {
     const label = labelLayout.planets.get(planet.id);
     if (!label) continue;
@@ -1824,6 +2540,8 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
       accent: label.accent,
     });
   }
+
+  if (shieldBank) drawFallbackShieldBank(ctx, shieldBank);
 
   drawDragLines(
     ctx,
@@ -2149,9 +2867,11 @@ function placeBodyCountLabels(
   fleetClusters,
   transform,
   labelScale,
+  extraObstacles = [],
 ) {
   const obstacles = [];
   const labels = [];
+  for (const obstacle of extraObstacles) obstacles.push(obstacle);
   for (const planet of state.planets) {
     const info = planetsInfo.get(planet.id);
     const half = info.extent + 4;

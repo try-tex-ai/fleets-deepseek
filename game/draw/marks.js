@@ -52,6 +52,12 @@
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
 import {
+  SHIELD_MAX_CHARGES,
+  SHIELD_RECHARGE_TICKS,
+  SHIELD_TICKS,
+  TICK_RATE,
+} from '../rules/world.js';
+import {
   VIEW_WIDTH,
   VIEW_HEIGHT,
   worldToCanvas,
@@ -118,6 +124,24 @@ const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
 const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
+const SHIELD_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const SHIELD_HUD = {
+  height: 26,
+  pip: 7.2,
+  gap: 4.8,
+  labelSize: 12.5,
+  labelGap: 6,
+  paddingX: 8,
+};
+// The player's cool shield language: a cyan-white pressure bubble, distinct
+// from the side-0 ownership ring, the defense arc and the attack ring.
+const SHIELD_CORE = '#e6faff';
+const SHIELD_RIM = '#6fdcff';
+const SHIELD_GLOW = '#2b9fe0';
+const SHIELD_REFUSE = '#ff7a5c';
+const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+const SHIELD_HIT_PERIOD = 10;
+const SHIELD_HIT_PHASE = 4;
 const DRAG_GOLD = '#ffcc55';
 // A flying fleet's badge centre sits this far above the rules fleet's own
 // position, in logical pixels at labelScale 1. It is the same vector for the
@@ -273,6 +297,55 @@ function ownerLight(owner) {
 
 function ownerShape(owner) {
   return owner === 0 || owner === 1 ? SIDE_SHAPES[owner] : 'dashed';
+}
+
+function shieldTicksOf(planet) {
+  const ticks = Number(planet && planet.shieldTicks);
+  return Number.isFinite(ticks) && ticks > 0 ? ticks : 0;
+}
+
+function shieldRatioOf(planet) {
+  return clamp(shieldTicksOf(planet) / SHIELD_TICKS, 0, 1);
+}
+
+function shieldSecondsOf(planet) {
+  return Math.max(1, Math.ceil(shieldTicksOf(planet) / TICK_RATE));
+}
+
+function shieldRingScale(scale) {
+  return clamp(Math.sqrt(scale), 1, 1.65);
+}
+
+function shieldRadiusFor(extent, ringScale, zoom = 1) {
+  return extent + 5 * ringScale * zoom;
+}
+
+function lastShieldHitTick(state, planetId) {
+  if (!state || !Array.isArray(state.events)) return null;
+  let last = null;
+  for (const event of state.events) {
+    if (!event || event.type !== 'shieldHit' || event.planet !== planetId) continue;
+    const eventTick = Number(event.tick);
+    if (!Number.isFinite(eventTick)) continue;
+    if (last === null || eventTick > last) last = eventTick;
+  }
+  return last;
+}
+
+function shieldHitState(state, planetId, tick, reducedMotion) {
+  const hitTick = lastShieldHitTick(state, planetId);
+  if (hitTick === null) return { active: false, strength: 0, live: false };
+  const rulesTick = Number.isFinite(Number(state.tick)) ? Number(state.tick) : tick;
+  const sinceRules = rulesTick - hitTick;
+  const active = sinceRules >= 0 && sinceRules <= SHIELD_HIT_PERIOD;
+  if (!active) return { active: false, strength: 0, live: false };
+  if (reducedMotion) return { active: true, strength: 1, live: false };
+  const sinceSeen = tick - hitTick;
+  const live = sinceSeen >= 0 && sinceSeen <= SHIELD_HIT_PERIOD + 4;
+  const strength = live
+    ? 1 - clamp(Math.max(0, sinceSeen) / (SHIELD_HIT_PERIOD + 2), 0, 1)
+    : 0;
+  return { active: true, strength, live };
 }
 
 function boardScale(state) {
@@ -581,6 +654,83 @@ export function hudLayout(state, labelScale) {
   const leadW = glyphWidth(leadText, leadSize, 0.12);
   const centerHalf = Math.max(barW, leadW) / 2 + 8 * ls;
 
+  let shieldBank = null;
+  const rawBank =
+    state && Array.isArray(state.shieldBank) ? state.shieldBank[0] : null;
+  if (rawBank && Number.isFinite(Number(rawBank.charges))) {
+    const charges = clamp(
+      Math.floor(Number(rawBank.charges)),
+      0,
+      SHIELD_MAX_CHARGES,
+    );
+    const rawRecharge = Number(rawBank.rechargeTicks);
+    const rechargeTicks = Number.isFinite(rawRecharge) ? Math.max(0, rawRecharge) : 0;
+    const recharge =
+      charges < SHIELD_MAX_CHARGES
+        ? clamp(rechargeTicks / SHIELD_RECHARGE_TICKS, 0, 1)
+        : 0;
+    const pipRadius = SHIELD_HUD.pip * ls;
+    const slotGap = SHIELD_HUD.gap * ls;
+    const padX = SHIELD_HUD.paddingX * ls;
+    const label = 'SHIELD';
+    const labelSize = SHIELD_HUD.labelSize * ls;
+    const labelW = glyphWidth(label, labelSize, 0.12);
+    const labelGap = SHIELD_HUD.labelGap * ls;
+    const slotsW =
+      SHIELD_MAX_CHARGES * pipRadius * 2 +
+      (SHIELD_MAX_CHARGES - 1) * slotGap;
+    const width = padX * 2 + slotsW + labelGap + labelW;
+    const bankHeight = SHIELD_HUD.height * ls;
+    const x = margin;
+    const y = height + 5 * ls;
+    const slotY = y + bankHeight / 2;
+    const slots = [];
+    for (let i = 0; i < SHIELD_MAX_CHARGES; i += 1) {
+      const filling = i === charges && charges < SHIELD_MAX_CHARGES;
+      slots.push({
+        x: x + padX + pipRadius + i * (pipRadius * 2 + slotGap),
+        y: slotY,
+        r: pipRadius,
+        filled: i < charges,
+        filling,
+        fill: filling ? recharge : 0,
+      });
+    }
+    shieldBank = {
+      charges,
+      max: SHIELD_MAX_CHARGES,
+      rechargeTicks,
+      recharge,
+      slots,
+      label,
+      labelSize,
+      labelX: x + padX + slotsW + labelGap,
+      labelTop: slotY - labelSize / 2,
+      x,
+      y,
+      width,
+      height: bankHeight,
+      rect: {
+        minX: x - 2 * ls,
+        minY: y - ls,
+        maxX: x + width + 2 * ls,
+        maxY: y + bankHeight + ls,
+      },
+    };
+  }
+
+  const rects = [
+    { minX: 0, minY: 0, maxX: leftEnd + 4 * ls, maxY: height },
+    { minX: rightStart - 4 * ls, minY: 0, maxX: VIEW_WIDTH, maxY: height },
+    {
+      minX: Math.max(0, centerX - centerHalf + 4 * ls),
+      minY: 0,
+      maxX: Math.min(VIEW_WIDTH, centerX + centerHalf - 4 * ls),
+      maxY: height,
+    },
+  ];
+  if (shieldBank) rects.push(shieldBank.rect);
+
   return {
     labelScale: ls,
     margin,
@@ -619,16 +769,8 @@ export function hudLayout(state, labelScale) {
     rightCount,
     side,
     right,
-    rects: [
-      { minX: 0, minY: 0, maxX: leftEnd + 4 * ls, maxY: height },
-      { minX: rightStart - 4 * ls, minY: 0, maxX: VIEW_WIDTH, maxY: height },
-      {
-        minX: Math.max(0, centerX - centerHalf + 4 * ls),
-        minY: 0,
-        maxX: Math.min(VIEW_WIDTH, centerX + centerHalf - 4 * ls),
-        maxY: height,
-      },
-    ],
+    shieldBank,
+    rects,
   };
 }
 
@@ -1653,6 +1795,45 @@ function computeLayout({
     }
   }
 
+  // Raised shields wear a seconds readout badge on the bubble's rim, placed
+  // after count and attack badges so it never covers them.
+  for (const info of viewPlanets.list) {
+    if (!anchorAllowed(info.center, 8 * scale)) continue;
+    const planet = info.planet;
+    const shieldTicks = shieldTicksOf(planet);
+    if (!(shieldTicks > 0)) continue;
+    const text = `${shieldSecondsOf(planet)}S`;
+    const metrics = badgeMetrics(text, SHIELD_BADGE, scale, 'shield');
+    const ringScale = shieldRingScale(scale);
+    const baseAngle = 0;
+    const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
+    const baseClear =
+      shieldRadiusFor(info.extent, ringScale, zoom) + 4 * scale;
+    const baseDistance = baseClear + support;
+    labels.push({
+      target: 'shield',
+      kind: 'shield',
+      planetId: planet.id,
+      owner: 0,
+      shape: 'circle',
+      accent: SHIELD_RIM,
+      text,
+      shieldTicks,
+      ...metrics,
+      labelScale: scale,
+      anchor: info.center,
+      preferred: {
+        x: info.center.x + Math.cos(baseAngle) * baseDistance,
+        y: info.center.y + Math.sin(baseAngle) * baseDistance,
+      },
+      baseAngle,
+      baseDistance,
+      baseClear,
+      clearRadius: info.clearRadius,
+      ownPlanetId: planet.id,
+    });
+  }
+
   const fleetLabels = [];
   for (const fleet of state.fleets || []) {
     if (
@@ -1712,7 +1893,7 @@ function computeLayout({
   }
 
   labels.sort((a, b) => {
-    const order = { planet: 0, attack: 1 };
+    const order = { planet: 0, attack: 1, shield: 2 };
     if (order[a.target] !== order[b.target]) return order[a.target] - order[b.target];
     return a.planetId - b.planetId || (a.owner ?? -1) - (b.owner ?? -1);
   });
@@ -1738,12 +1919,13 @@ function computeLayout({
   });
   const planetsOut = new Map();
   const attacksOut = new Map();
+  const shieldsOut = new Map();
   const fleetsOut = new Map();
   for (const item of placed) {
     if (item.target === 'planet') planetsOut.set(item.planetId, item);
     else if (item.target === 'attack') {
       attacksOut.set(`${item.planetId}:${item.owner}`, item);
-    }
+    } else if (item.target === 'shield') shieldsOut.set(item.planetId, item);
   }
   for (const item of fleetPlacements) {
     fleetsOut.set(item.fleetId, item);
@@ -1758,6 +1940,7 @@ function computeLayout({
     fleetPlacements,
     planetsById: planetsOut,
     attacksByKey: attacksOut,
+    shieldsById: shieldsOut,
     fleetsById: fleetsOut,
   };
 }
@@ -1861,6 +2044,422 @@ function drawOwnerRing(ctx, owner, x, y, radius, ringScale) {
     ctx.lineWidth = 1 * ringScale;
     traceOwnerShape(ctx, shape, radius + 2.6);
     ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawShieldMarker(ctx, x, y, radius) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.06, 0, TAU);
+  ctx.fillStyle = 'rgba(3, 9, 18, 0.94)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.9, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = Math.max(1.7, radius * 0.5);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.9, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.lineWidth = Math.max(1.2, radius * 0.32);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.42, 0, TAU);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.lineWidth = Math.max(0.9, radius * 0.22);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.17, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawShieldPip(ctx, slot) {
+  const { x, y, r } = slot;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fillStyle = 'rgba(2, 6, 14, 0.94)';
+  ctx.globalAlpha = 1;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = Math.max(2.2, r * 0.52);
+  ctx.stroke();
+  if (slot.filled) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.98;
+    ctx.lineWidth = Math.max(1.5, r * 0.34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.6, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.96;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.88, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = Math.max(0.9, r * 0.16);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = slot.fill > 0 ? 0.75 : 0.44;
+    ctx.lineWidth = Math.max(1.4, r * 0.24);
+    ctx.stroke();
+    if (slot.fill > 0) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + TAU * slot.fill);
+      ctx.strokeStyle = SHIELD_RIM;
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = Math.max(2.0, r * 0.4);
+      ctx.stroke();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.62, 0, TAU);
+      ctx.clip();
+      ctx.beginPath();
+      const fillHeight = r * 1.24 * slot.fill;
+      ctx.rect(x - r, y + r * 0.62 - fillHeight, r * 2, fillHeight);
+      ctx.fillStyle = SHIELD_RIM;
+      ctx.globalAlpha = 0.44;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawShieldBank(ctx, hud) {
+  const bank = hud.shieldBank;
+  if (!bank) return;
+  const ls = hud.labelScale;
+  ctx.save();
+  roundRect(ctx, bank.x, bank.y, bank.width, bank.height, bank.height / 2);
+  ctx.fillStyle = 'rgba(3, 8, 16, 0.86)';
+  ctx.fill();
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = bank.charges > 0 ? 0.66 : 0.34;
+  ctx.lineWidth = 1.2 * ls;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  for (const slot of bank.slots) drawShieldPip(ctx, slot);
+  vectorText(ctx, bank.label, bank.labelX, bank.labelTop, bank.labelSize, {
+    color: bank.charges > 0 ? SHIELD_CORE : TEXT_MUTED,
+    weight: 0.17,
+    gap: 0.12,
+    outline: Math.max(1.4, bank.labelSize * 0.13),
+    under: Math.max(0.35, bank.labelSize * 0.025),
+    underColor: SHIELD_RIM,
+  });
+  ctx.restore();
+}
+
+function drawRaisedShield(
+  ctx,
+  x,
+  y,
+  info,
+  planet,
+  ringScale,
+  tick,
+  reducedMotion,
+  shieldTicks,
+  hit,
+) {
+  const radius = shieldRadiusFor(info.extent, ringScale);
+  const ratio = clamp(shieldTicks / SHIELD_TICKS, 0, 1);
+  const displayTick = Number.isFinite(Number(tick)) ? Number(tick) : 0;
+  const beat =
+    ((displayTick + planet.id * 3 + SHIELD_HIT_PHASE) % SHIELD_HIT_PERIOD) /
+    SHIELD_HIT_PERIOD;
+  const pulse =
+    hit.live && !reducedMotion ? hit.strength * (1 - beat) * (1 - beat) : 0;
+  const steadyHit = reducedMotion && hit.active ? 0.35 : 0;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // A faint pressure dome so the bubble reads as a surface, not a wire.
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.fillStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.045 + 0.05 * pulse + 0.02 * steadyHit;
+  ctx.fill();
+
+  // Soft halo outside the rim.
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = SHIELD_GLOW;
+  ctx.globalAlpha = 0.2 + 0.34 * pulse + 0.1 * steadyHit;
+  ctx.lineWidth = 12 * ringScale;
+  ctx.stroke();
+
+  // Wide translucent band, then a dark separator and the quiet rim.
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.28 + 0.3 * pulse;
+  ctx.lineWidth = 6.2 * ringScale;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.78;
+  ctx.lineWidth = 4.2 * ringScale;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.42 + 0.25 * pulse + steadyHit;
+  ctx.lineWidth = 1.5 * ringScale;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(1, radius - 5.2 * ringScale), 0, TAU);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.2 + 0.18 * pulse + 0.12 * steadyHit;
+  ctx.lineWidth = 1.05 * ringScale;
+  ctx.stroke();
+
+  // Sun-side specular arc, so the bubble sits under the map's one sun.
+  const sunBearing = -2.31;
+  ctx.beginPath();
+  ctx.arc(
+    x,
+    y,
+    Math.max(1, radius - 3.2 * ringScale),
+    sunBearing - 0.42,
+    sunBearing + 0.42,
+  );
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.5 + 0.25 * pulse;
+  ctx.lineWidth = 2.4 * ringScale;
+  ctx.stroke();
+
+  // Remaining duration: the bright part of the rim is exactly the time left.
+  const start = -Math.PI / 2;
+  const end = start + TAU * ratio;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, start, end);
+  ctx.strokeStyle = SHIELD_GLOW;
+  ctx.globalAlpha = 0.62;
+  ctx.lineWidth = 9.5 * ringScale;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, start, end);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 3.3 * ringScale;
+  ctx.stroke();
+  const capX = x + Math.cos(end) * radius;
+  const capY = y + Math.sin(end) * radius;
+  ctx.beginPath();
+  ctx.arc(capX, capY, 4.4 * ringScale, 0, TAU);
+  ctx.fillStyle = OUTLINE;
+  ctx.globalAlpha = 0.92;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(capX, capY, 2.8 * ringScale, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  if (pulse > 0.008) {
+    // One expanding ripple, one bright impact arc and a crisp cross of
+    // sparks per paced beat, so hits read as impacts rather than a wash.
+    const rippleRadius = radius + (2 + beat * 12) * ringScale;
+    ctx.beginPath();
+    ctx.arc(x, y, rippleRadius, 0, TAU);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.86 * pulse;
+    ctx.lineWidth = (3.4 - 1.6 * beat) * ringScale;
+    ctx.stroke();
+    const pulseIndex = Math.floor(
+      (displayTick + planet.id * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
+    );
+    const bearing = -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
+    const half = 0.38 + 0.26 * (1 - beat);
+    ctx.beginPath();
+    ctx.arc(x, y, radius, bearing - half, bearing + half);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.6 * pulse;
+    ctx.lineWidth = 13 * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, bearing - half * 0.85, bearing + half * 0.85);
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.98 * pulse;
+    ctx.lineWidth = (5.2 - 1.6 * beat) * ringScale;
+    ctx.stroke();
+    const ix = x + Math.cos(bearing) * radius;
+    const iy = y + Math.sin(bearing) * radius;
+    const nx = -Math.sin(bearing);
+    const ny = Math.cos(bearing);
+    const reach = (5 + beat * 6) * ringScale;
+    const spur = (5.5 - 2.5 * beat) * ringScale;
+    const ax = Math.cos(bearing);
+    const ay = Math.sin(bearing);
+    ctx.beginPath();
+    ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
+    ctx.lineTo(ix + ax * reach + nx * spur, iy + ay * reach + ny * spur);
+    ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
+    ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.85 * pulse;
+    ctx.lineWidth = 4.4 * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
+    ctx.lineTo(ix + ax * reach + nx * spur, iy + ay * reach + ny * spur);
+    ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
+    ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.95 * pulse;
+    ctx.lineWidth = 2.2 * ringScale;
+    ctx.stroke();
+  } else if (steadyHit > 0) {
+    // Reduced motion: one fixed, still flare with no flicker.
+    const bearing = -Math.PI / 2 + ((planet.id * 1.7) % TAU);
+    ctx.beginPath();
+    ctx.arc(x, y, radius, bearing - 0.42, bearing + 0.42);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 3.6 * ringScale;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHoldRing(ctx, layout, view) {
+  const hold = view && view.hold;
+  if (!hold || typeof hold !== 'object') return;
+  const info = layout.planets.byId.get(hold.planetId);
+  if (!info) return;
+  const progress = clamp(Number(hold.progress) || 0, 0, 1);
+  const canRaise = hold.canRaise === true;
+  const touch = view.touch === true;
+  const ringScale = shieldRingScale(layout.scale);
+  const radius = shieldRadiusFor(info.extent, ringScale);
+  const x = info.center.x;
+  const y = info.center.y;
+  const thick = touch ? 1.55 : 1;
+  const bright = canRaise ? SHIELD_CORE : SHIELD_REFUSE_LIGHT;
+  const start = -Math.PI / 2;
+  const end = start + TAU * progress;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.82;
+  ctx.lineWidth = 7.2 * ringScale * thick;
+  ctx.stroke();
+
+  if (canRaise) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TAU);
+    ctx.strokeStyle = SHIELD_RIM;
+    ctx.globalAlpha = 0.26;
+    ctx.lineWidth = 3.4 * ringScale * thick;
+    ctx.stroke();
+    if (progress > 0.0005) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, start, end);
+      ctx.strokeStyle = SHIELD_GLOW;
+      ctx.globalAlpha = 0.42;
+      ctx.lineWidth = 10 * ringScale * thick;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, radius, start, end);
+      ctx.strokeStyle = SHIELD_CORE;
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = 3.8 * ringScale * thick;
+      ctx.stroke();
+      const cx = x + Math.cos(end) * radius;
+      const cy = y + Math.sin(end) * radius;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.8 * ringScale * thick, 0, TAU);
+      ctx.fillStyle = OUTLINE;
+      ctx.globalAlpha = 0.92;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.7 * ringScale * thick, 0, TAU);
+      ctx.fillStyle = SHIELD_CORE;
+      ctx.globalAlpha = 1;
+      ctx.fill();
+    }
+  } else {
+    const segments = 10;
+    const segAngle = TAU / segments;
+    const spanEnd = start + TAU * progress;
+    for (let i = 0; i < segments; i += 1) {
+      const a0 = start + i * segAngle + 0.1;
+      const a1 = a0 + segAngle * 0.62;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, a0, a1);
+      ctx.strokeStyle = SHIELD_REFUSE;
+      ctx.globalAlpha = 0.46;
+      ctx.lineWidth = 3.2 * ringScale * thick;
+      ctx.stroke();
+      if (progress > 0.0005) {
+        const lit0 = Math.max(a0, start);
+        const lit1 = Math.min(a1, spanEnd);
+        if (lit1 > lit0 + 1e-4) {
+          ctx.beginPath();
+          ctx.arc(x, y, radius, lit0, lit1);
+          ctx.strokeStyle = SHIELD_REFUSE;
+          ctx.globalAlpha = 0.8;
+          ctx.lineWidth = 8.4 * ringScale * thick;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(x, y, radius, lit0, lit1);
+          ctx.strokeStyle = bright;
+          ctx.globalAlpha = 0.98;
+          ctx.lineWidth = 3.2 * ringScale * thick;
+          ctx.stroke();
+        }
+      }
+    }
+    if (progress >= 0.999) {
+      const markX = x;
+      const markY = y - radius;
+      const size = 8.2 * ringScale * thick;
+      ctx.beginPath();
+      ctx.arc(markX, markY, size * 1.4, 0, TAU);
+      ctx.fillStyle = 'rgba(12, 4, 4, 0.94)';
+      ctx.globalAlpha = 1;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(markX - size, markY - size);
+      ctx.lineTo(markX + size, markY + size);
+      ctx.moveTo(markX + size, markY - size);
+      ctx.lineTo(markX - size, markY + size);
+      ctx.strokeStyle = OUTLINE;
+      ctx.globalAlpha = 0.96;
+      ctx.lineWidth = 4 * ringScale * thick;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(markX - size, markY - size);
+      ctx.lineTo(markX + size, markY + size);
+      ctx.moveTo(markX + size, markY - size);
+      ctx.lineTo(markX - size, markY + size);
+      ctx.strokeStyle = SHIELD_REFUSE_LIGHT;
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 2.4 * ringScale * thick;
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -1998,6 +2597,22 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       }
       ctx.restore();
     }
+
+    const shieldTicks = shieldTicksOf(planet);
+    if (shieldTicks > 0) {
+      drawRaisedShield(
+        ctx,
+        x,
+        y,
+        info,
+        planet,
+        ringScale,
+        tick,
+        reducedMotion,
+        shieldTicks,
+        shieldHitState(state, planet.id, tick, reducedMotion),
+      );
+    }
   }
 }
 
@@ -2074,6 +2689,7 @@ function drawBadge(ctx, badge) {
   const attack = kind === 'attack';
   const hostileFleet = kind === 'hostile-fleet';
   const send = kind === 'send';
+  const shield = kind === 'shield';
   const width50 = width / 2;
   const height50 = height / 2;
   const x0 = x - width50;
@@ -2107,7 +2723,11 @@ function drawBadge(ctx, badge) {
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  ctx.fillStyle = send ? 'rgba(3, 7, 16, 0.96)' : BADGE_FILL;
+  ctx.fillStyle = send
+    ? 'rgba(3, 7, 16, 0.96)'
+    : shield
+      ? 'rgba(4, 18, 30, 0.93)'
+      : BADGE_FILL;
   ctx.fill();
   if (attack || hostileFleet) {
     ctx.save();
@@ -2115,25 +2735,34 @@ function drawBadge(ctx, badge) {
     ctx.fillStyle = accent;
     ctx.fill();
     ctx.restore();
+  } else if (shield) {
+    ctx.save();
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.restore();
   }
 
   ctx.strokeStyle = send ? SOURCE_HIGHLIGHT : accent;
-  ctx.globalAlpha = send ? 0.95 : attack ? 0.92 : 0.78;
+  ctx.globalAlpha = send ? 0.95 : attack || shield ? 0.92 : 0.78;
   ctx.lineWidth = Math.max(1.0, (send ? 1.7 : 1.1) * ls);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
   const markerX = x0 + tagPoint + paddingX + markerRadius;
-  drawShapeMarker(ctx, owner, markerX, y, markerRadius);
+  if (shield) drawShieldMarker(ctx, markerX, y, markerRadius);
+  else drawShapeMarker(ctx, owner, markerX, y, markerRadius);
 
   const textX = markerX + markerRadius + markerGap;
   vectorText(ctx, badge.text, textX, y - size / 2, size, {
     color:
       attack
         ? ownerLight(badge.owner)
-        : owner === null
-          ? '#dbe4f0'
-          : TEXT,
+        : shield
+          ? SHIELD_CORE
+          : owner === null
+            ? '#dbe4f0'
+            : TEXT,
     align: 'left',
     weight: 0.18,
     gap: 0.12,
@@ -2389,6 +3018,7 @@ function drawHud(ctx, state, layout) {
     outline: Math.max(1.5, hud.leadSize * 0.13),
   });
   ctx.restore();
+  drawShieldBank(ctx, hud);
 }
 
 export function sendCountFor(state, sourceId) {
@@ -3185,6 +3815,7 @@ export function createMarks(canvas) {
     ctx.scale(VIEW_WIDTH / cam.width, VIEW_HEIGHT / cam.height);
     ctx.translate(-cam.x, -cam.y);
     drawPlanetMarks(ctx, state, layout, frame.tick, frame.reducedMotion === true);
+    drawHoldRing(ctx, layout, safeView);
     ctx.restore();
 
     // Counts and scores keep their screen size, anchored through the camera.
