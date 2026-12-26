@@ -284,9 +284,87 @@ rival, balance and who wins did not change.
   ambiguous at phone size (planet count vs inbound attack both read as a
   pointed chip reading "17").
 
-## Round 4 started
+# Round 4 notes: press-and-hold shields
 
-The player asked for press-and-hold defensive shields. Rules PR #21 and
-input PR #22 are reviewed and green, held open until this round is released;
-the shield drawing (ring, time left, hit reaction, charge HUD, hold ring)
-is still to be built.
+Round 4 added the player's press-and-hold defensive shields without changing
+the rival, difficulty, flight or the count numbers.
+
+## What was built
+
+- `game/rules/world.js` (PR #21, `round-4/shields-rules`, merged `f33286c`):
+  player-only shields with the agreed numbers: a 30-tick (half-second) hold
+  raises a 900-tick (15 s) shield, halves orbiting defenders' incoming damage
+  at that planet, starts at 2 charges with a maximum of 3, recharges one
+  charge every 3600 ticks (60 s) while below 3, allows one shield per planet,
+  and clears on expiry, capture or a won match. Events are `shieldRaise` and
+  `shieldHit` (at most one per planet per tick). Rival charges stay 0/0.
+- `game/gesture.js`, `game/page.js`, `game/index.html`, `scenes.json`
+  (PR #22, `round-4/shields-input`, merged `1b8d378`): press-and-hold on an
+  owned planet exposes `view.hold = { planetId, progress, canRaise }`,
+  consumes the gesture when a shield rises, lets early release do nothing,
+  turns movement past the slop into the usual drag, cancels on second
+  finger/cancel/lost capture/blur/visibility/end, works with mouse and one
+  touch finger, adds the start-screen line "Press and hold one of your
+  planets to raise a shield.", and adds the fixed `shield` scene (seed 1,
+  planet 2 raised at tick 2370, scene tick 2490).
+- `game/draw/marks.js`, `game/render.js` (PR #25, `round-4/shield-look`,
+  merged `30df67c`): a layered cyan-white raised bubble outside the orbit
+  lane with a shrinking duration arc and seconds left; paced `shieldHit`
+  impacts; a touch-thicker hold ring that becomes a broken red-amber refusal
+  with a cross at a full refused hold; a three-slot SHIELD bank showing
+  charges and the next recharge filling; and mirrored shield drawing in the
+  simple fallback. Existing no-shield drawing is unchanged.
+- Polish for the two shield findings from the first whole-game watch
+  (PR #26, `round-4/shield-polish`, merged `f6f2d5f`): the time readout is a
+  ring-attached shield clock capsule rather than a fleet-style pill, attack
+  badges clear the shield bubble, a hit throbs the whole bubble with a
+  stronger halo and spark clear of badges, and the zoomed-camera spark
+  coordinate-space bug was fixed.
+- Tests: 166 passing (`npm test` on a fresh clone of `main` at `f6f2d5f`),
+  including shield rules, hold input, scene replay, marks layout/phone
+  scale/clearance, fallback drawing and deterministic replay.
+
+## Decisions and why
+
+- **Shield numbers stay as the player asked.** Half a second to raise,
+  half damage to orbiting defenders, 15 seconds, 2 charges to start, max 3,
+  one back every 60 seconds. No rival shields and no difficulty change.
+  The player likes the rival and the numbers and asked that they stay this
+  way.
+- **A hold is a gesture, not an order.** Releasing before 30 ticks does
+  nothing; moving past the slop cancels the hold and continues the normal
+  drag; a successful raise consumes the gesture so it cannot also send
+  ships. Refusals keep the gesture alive at progress 1 with `canRaise:
+  false`, so the board can show that the hold was refused without spending
+  a charge.
+- **Shield visuals live in the marks overlay and simple fallback.** The
+  WebGL worlds and ships are untouched, the player's count numbers keep
+  their size and movement, and flying numbers still pass straight over
+  everything. The raised bubble sits outside the orbit lane; the clock
+  capsule attaches to the bubble so it is not read as another fleet count;
+  the drag still draws last.
+- **Hits are paced as well as felt.** `shieldHit` repeats every combat tick,
+  so a hit is one whole-bubble throb/ripple per about 10-tick beat rather
+  than 60 stacked rings a second. Reduced motion holds one steady flare.
+- **Flight and count numbers are frozen.** No flight code, `MAX_LABEL_SCALE`
+  or number layout rules were changed. The shield work only added marks and
+  tests.
+
+## Art-director scores and what is still weakest
+
+- Final whole-game watch on `main` `f6f2d5f`: **Stop and look 4, Flight 4,
+  Weight 4, One place 4, Ships 4, Read at a glance 4** — nothing under 4.
+  The first whole-game watch at `30df67c` also scored all six 4; its two
+  shield-specific findings (hit too thin, timer looked like a fleet badge)
+  were fixed in PR #26.
+- Full match with shields used at `f6f2d5f` (seed 1, via a `/tmp` script):
+  3 shields raised (planets 1, 5 and 2 at ticks 210, 1230 and 3630), a
+  no-charge hold refused at tick 3661, a recharge at tick 3600, expiries at
+  ticks 1110, 2130 and 4530, 404 shield-hit ticks between 1268 and 4470,
+  and a rival win at tick 6560. This verifies the feature runs through a
+  match; it is not a balance retune.
+- Still weakest (non-blocking, all on 4s, in `BACKLOG.md`): the amber twin
+  hull collapses toward one golden sliver at hand size; dense
+  contested-world attack-chip clusters take a beat to pair with their
+  worlds; the planet-fall shock wave is faint on phone; the default
+  whole-map view is tidier than dramatic.
