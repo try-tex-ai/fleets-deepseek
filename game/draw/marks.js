@@ -27,8 +27,10 @@
  * close-ups stay sharp, aligned and unclipped. Badge placement is pure and
  * deterministic (layoutMarks): every badge avoids every other badge, the HUD,
  * every world, other worlds' orbits at normal phone scales, and the canvas
- * edge, from labelScale 1 through 2.5. A displaced count badge is tied back to
- * its world by a quiet owner-coloured thread. createMarks keeps a per-badge
+ * edge. The live picture caps labelScale at 1.4 (page.js caps it too); the
+ * direct layoutMarks API still accepts up to 2.5 for renderer tests, like
+ * render.js. A displaced count badge is tied back to its world by a quiet
+ * owner-coloured thread. createMarks keeps a per-badge
  * placement memory, so a flying fleet's badge is anchored to the rules
  * fleet's own position, keeps to one side of its heading, and eases by a
  * bounded step per tick instead of hopping when badges, worlds or the HUD
@@ -61,7 +63,8 @@ import {
 
 const TAU = Math.PI * 2;
 const LABEL_SCALE_MIN = 1;
-const LABEL_SCALE_MAX = 2.5;
+const LABEL_SCALE_MAX = 1.4;
+const LAYOUT_SCALE_MAX = 2.5;
 const LABEL_EDGE_MARGIN = 4;
 const LABEL_GAP = 2;
 const HOLD_GAP = 0.25;
@@ -98,17 +101,17 @@ const LOCAL_GRID_OFFSETS = (() => {
   return offsets;
 })();
 
-const PLANET_BADGE = { height: 28, size: 19, paddingX: 9, gap: 0.12 };
-const ATTACK_BADGE = { height: 27, size: 18, paddingX: 8, gap: 0.12 };
-const FLEET_BADGE = { height: 27, size: 17, paddingX: 7, gap: 0.12 };
-const SEND_BADGE = { height: 30, size: 20, paddingX: 9, gap: 0.12 };
+const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
+const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
 
-const TAG_POINT = 0.42;
-const MARKER_RADIUS = 0.32;
-const MARKER_GAP = 0.24;
-const THREAT_ICON_WIDTH = 0.62;
-const THREAT_ICON_GAP = 0.22;
-const POINTER_PIP_LENGTH = 5.5;
+const TAG_POINT = 0.3;
+const MARKER_RADIUS = 0.27;
+const MARKER_GAP = 0.16;
+const THREAT_ICON_WIDTH = 0.44;
+const THREAT_ICON_GAP = 0.14;
+const POINTER_PIP_LENGTH = 4.5;
 const PLANET_EDGE_CLEAR = 22;
 const DEFENSE_RING_OFFSET = 10.2;
 const THREAT_RING_OFFSET = 17.4;
@@ -230,10 +233,10 @@ function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
 }
 
-function sanitizeLabelScale(value) {
+function sanitizeLabelScale(value, max = LABEL_SCALE_MAX) {
   const scale = Number(value);
   if (!Number.isFinite(scale)) return 1;
-  return clamp(scale, LABEL_SCALE_MIN, LABEL_SCALE_MAX);
+  return clamp(scale, LABEL_SCALE_MIN, max);
 }
 
 function countText(value) {
@@ -320,9 +323,7 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
   const textWidth = glyphWidth(text, size, spec.gap);
   const pointed =
     kind === 'fleet' || kind === 'hostile-fleet' || kind === 'attack';
-  const tagPoint = pointed
-    ? height * (kind === 'fleet' ? 0.16 : TAG_POINT)
-    : 0;
+  const tagPoint = pointed ? height * TAG_POINT : 0;
   const chevrons =
     kind === 'attack' || kind === 'hostile-fleet'
       ? 2
@@ -481,7 +482,7 @@ function fleetClusters(flight, state) {
 // The score strip layout in 1280x720 logical space. Kept pure so both the
 // badge layout (which avoids it) and the draw pass agree on its rectangles.
 export function hudLayout(state, labelScale) {
-  const ls = sanitizeLabelScale(labelScale);
+  const ls = sanitizeLabelScale(labelScale, LAYOUT_SCALE_MAX);
   const margin = 16 * ls;
   const top = 9 * ls;
 
@@ -781,25 +782,6 @@ function finalizePlacement(label, x, y, obstacles, side = undefined) {
   placed.displaced =
     nearestEdge > (label.clearRadius || 0) + 8 * (label.labelScale || 1);
   obstacles.push({ kind: 'rect', ...placed.rect, badge: true });
-  if (label.pip > 0 && label.pointerTarget) {
-    const dx = label.pointerTarget.x - x;
-    const dy = label.pointerTarget.y - y;
-    const len = Math.hypot(dx, dy);
-    if (len > 1) {
-      const ux = dx / len;
-      const uy = dy / len;
-      const edge = Math.min(
-        Math.abs(ux) > 1e-5 ? label.width / 2 / Math.abs(ux) : Infinity,
-        Math.abs(uy) > 1e-5 ? label.height / 2 / Math.abs(uy) : Infinity,
-      );
-      obstacles.push({
-        kind: 'circle',
-        x: x + ux * (edge + label.pip),
-        y: y + uy * (edge + label.pip),
-        r: Math.max(2, label.pip * 0.6),
-      });
-    }
-  }
   return placed;
 }
 
@@ -1437,8 +1419,10 @@ function computeLayout({
   tick = 0,
 } = {}) {
   const safeView = view || {};
+  const scaleMax = space === 'screen' ? LABEL_SCALE_MAX : LAYOUT_SCALE_MAX;
   const scale = sanitizeLabelScale(
     labelScale === null || labelScale === undefined ? safeView.labelScale : labelScale,
+    scaleMax,
   );
   const cam = sanitizeCamera(camera);
   const zoomX = VIEW_WIDTH / cam.width;
@@ -2137,7 +2121,7 @@ function drawBadge(ctx, badge) {
   // A dark halo keeps every badge legible over fire, ships and bright worlds.
   ctx.strokeStyle = OUTLINE;
   ctx.globalAlpha = 0.68;
-  ctx.lineWidth = (send ? 5.2 : 4.2) * ls;
+  ctx.lineWidth = (send ? 4.4 : 3.2) * ls;
   ctx.stroke();
   ctx.globalAlpha = 1;
 
@@ -2153,7 +2137,7 @@ function drawBadge(ctx, badge) {
 
   ctx.strokeStyle = send ? SOURCE_HIGHLIGHT : accent;
   ctx.globalAlpha = send ? 0.95 : attack ? 0.92 : 0.78;
-  ctx.lineWidth = Math.max(1.15, (send ? 1.9 : 1.3) * ls);
+  ctx.lineWidth = Math.max(1.0, (send ? 1.7 : 1.1) * ls);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
@@ -2171,8 +2155,8 @@ function drawBadge(ctx, badge) {
     align: 'left',
     weight: 0.18,
     gap: 0.12,
-    outline: Math.max(2.0, size * 0.13),
-    under: Math.max(0.55, size * 0.035),
+    outline: Math.max(1.6, size * 0.11),
+    under: Math.max(0.45, size * 0.03),
     underColor: accent,
   });
 
@@ -2222,7 +2206,7 @@ function drawPointerPip(ctx, badge) {
   const pip = badge.pip || POINTER_PIP_LENGTH * ls;
   const base = Math.max(0, edge - 2 * ls);
   const tip = edge + pip;
-  const halfSpread = 4.4 * ls;
+  const halfSpread = 3.4 * ls;
   const px = -uy;
   const py = ux;
   ctx.save();
@@ -2240,7 +2224,7 @@ function drawPointerPip(ctx, badge) {
   ctx.fillStyle = badge.accent || BADGE_STROKE;
   ctx.fill();
   ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = Math.max(1.1, 1.25 * ls);
+  ctx.lineWidth = Math.max(1.0, 1.05 * ls);
   ctx.stroke();
   ctx.restore();
 }

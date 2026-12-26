@@ -601,13 +601,13 @@ test('view exposes touch and labelScale', () => {
 
   const narrow = createHarness({ rectWidth: 568, rectHeight: 320 });
   assert.ok(
-    Math.abs(narrow.page.view.labelScale - VIEW_WIDTH / 568) < 1e-9,
-    `expected about 2.25, saw ${narrow.page.view.labelScale}`,
+    Math.abs(narrow.page.view.labelScale - 1.4) < 1e-9,
+    `expected the 1.4 phone cap, saw ${narrow.page.view.labelScale}`,
   );
-  assert.ok(Math.abs(narrow.page.view.labelScale - 2.25) < 0.01);
+  assert.ok(Math.abs(narrow.page.view.labelScale - 1.4) < 0.01);
 
   const tiny = createHarness({ rectWidth: 300, rectHeight: 169 });
-  assert.equal(tiny.page.view.labelScale, 2.5);
+  assert.equal(tiny.page.view.labelScale, 1.4);
 
   const zero = createHarness({ rectWidth: 0, rectHeight: 720 });
   assert.equal(zero.page.view.labelScale, 1);

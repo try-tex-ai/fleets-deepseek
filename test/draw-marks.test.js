@@ -35,6 +35,7 @@ const SCENES = new Map(
 const STATES = new Map();
 const PHONE_CSS_WIDTH = 568;
 const PHONE_SCALE = VIEW_WIDTH / PHONE_CSS_WIDTH;
+const PHONE_RENDER_SCALE = 1.4;
 
 function sceneState(name) {
   if (STATES.has(name)) return STATES.get(name);
@@ -664,7 +665,7 @@ test('createMarks handles a close-up camera, hidden HUD and scale cap without er
   const state = sceneState('crowd');
   const canvas = fakeCanvas(512, 288);
   const marks = createMarks(canvas);
-  marks.draw({
+  const layout = marks.draw({
     state,
     flight: null,
     view: { labelScale: 2.5, look: { x: 560, y: 220, width: 420 } },
@@ -679,6 +680,7 @@ test('createMarks handles a close-up camera, hidden HUD and scale cap without er
     tick: 3960,
     reducedMotion: true,
   });
+  assert.ok(Math.abs(layout.scale - 1.4) < 1e-9, 'drawn labels are capped at the 1.4 phone scale');
   const calls = canvas.ctx.calls;
   assert.equal(calls[0].name, 'setTransform');
   assert.equal(calls[1].name, 'clearRect');
@@ -704,6 +706,7 @@ function assertBadgesClear(layout, state, labelScale, { hud = true } = {}) {
 }
 
 function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnchor }) {
+  const effectiveScale = Number.isFinite(layout.scale) ? layout.scale : labelScale;
   const seen = new Set();
   for (const [id, badge] of layout.fleetsById) {
     const fleet = state.fleets.find((item) => item.id === id);
@@ -740,7 +743,7 @@ function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnch
         badge.anchor.y - prior.anchorY,
       );
       assert.ok(
-        badgeMove <= anchorMove + EASE_PER_TICK * labelScale + 1e-4,
+        badgeMove <= anchorMove + EASE_PER_TICK * effectiveScale + 1e-4,
         `fleet ${id} badge moved ${badgeMove.toFixed(2)} while its fleet moved ${anchorMove.toFixed(2)}`,
       );
       assert.equal(side, prior.side, `fleet ${id} badge flipped side in one step`);
@@ -762,7 +765,7 @@ function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnch
 test('fleet numbers glide through a whole match without jumping or flipping sides', () => {
   const state = createMatch({ seed: 1 });
   const flight = createFlight(state);
-  const runs = [1, PHONE_SCALE].map((labelScale) => ({
+  const runs = [1, PHONE_RENDER_SCALE].map((labelScale) => ({
     labelScale,
     memory: new Map(),
     previous: new Map(),
@@ -828,8 +831,8 @@ test('fleet numbers stay glued in launch, arrival, battle, crowd and close-fight
         y: (point.y - camera.y) * zoomY,
       };
     };
-    const runs = [1, PHONE_SCALE].map((labelScale) => {
-      const phone = labelScale >= PHONE_SCALE;
+    const runs = [1, PHONE_RENDER_SCALE].map((labelScale) => {
+      const phone = labelScale > 1;
       const marks = createMarks(silentCanvas(phone ? 568 : 1280, phone ? 320 : 720));
       const view = {
         labelScale,
@@ -867,4 +870,51 @@ test('fleet numbers stay glued in launch, arrival, battle, crowd and close-fight
       }
     }
   }
+});
+
+test('phone drawing caps labels at 1.4 and keeps planet counts smaller than their worlds', () => {
+  const state = sceneState('battle');
+  const marks = createMarks(silentCanvas(410, 231));
+  const layout = marks.draw({
+    state,
+    flight: null,
+    view: { labelScale: 2.5, touch: false },
+    camera: { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT },
+    tick: state.tick,
+    reducedMotion: false,
+  });
+  assert.ok(Math.abs(layout.scale - 1.4) < 1e-9, 'drawn scale is capped at 1.4');
+  for (const [id, badge] of layout.planetsById) {
+    const planet = layout.planets.byId.get(id);
+    const diameter = planet.radius * 2;
+    assert.ok(
+      badge.height <= diameter * 0.7,
+      `planet ${id} count badge (${badge.height.toFixed(1)}) is clearly shorter than its world (${diameter.toFixed(1)})`,
+    );
+    assert.ok(
+      badge.width <= diameter,
+      `planet ${id} count badge (${badge.width.toFixed(1)}) is narrower than its world (${diameter.toFixed(1)})`,
+    );
+  }
+});
+
+test('friendly and hostile fleet tags of equal count have the same width', () => {
+  const state = {
+    board: { width: 1000, height: 600 },
+    planets: [
+      { id: 0, x: 300, y: 300, radius: 24, owner: 0, ships: 10, defense: 40, maxDefense: 40 },
+      { id: 1, x: 800, y: 300, radius: 24, owner: 1, ships: 10, defense: 40, maxDefense: 40 },
+    ],
+    fleets: [
+      { id: 1, owner: 1, count: 9, planet: null, target: 1, x: 700, y: 300, angle: 0 },
+      { id: 2, owner: 1, count: 9, planet: null, target: 0, x: 500, y: 420, angle: 2.8 },
+    ],
+  };
+  const layout = layoutMarks({ state, labelScale: 1.4 });
+  const friendly = layout.fleetsById.get(1);
+  const hostile = layout.fleetsById.get(2);
+  assert.equal(friendly.kind, 'fleet');
+  assert.equal(hostile.kind, 'hostile-fleet');
+  assert.equal(friendly.width, hostile.width);
+  assert.equal(friendly.height, hostile.height);
 });
