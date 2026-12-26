@@ -61,6 +61,7 @@ const LABEL_SCALE_MIN = 1;
 const LABEL_SCALE_MAX = 2.5;
 const LABEL_EDGE_MARGIN = 4;
 const LABEL_GAP = 2;
+const HOLD_GAP = 0.25;
 const LABEL_DIRECTIONS = 24;
 const LABEL_RINGS = 6;
 const LABEL_RINGS_LARGE = 10;
@@ -98,6 +99,12 @@ const POINTER_PIP_LENGTH = 5.5;
 const PLANET_EDGE_CLEAR = 22;
 const DEFENSE_RING_OFFSET = 10.2;
 const THREAT_RING_OFFSET = 17.4;
+export const EASE_PER_TICK = 6;
+const RETURN_PER_TICK = 2.5;
+const FLEET_CLEAR_RADIUS = 24;
+const FLEET_SIDE_TILT = 0.55;
+const FLEET_SIDE_MIN = 0.12;
+const MEMORY_TTL_TICKS = 600;
 const HUD_NAME_BASE = 18;
 const HUD_COUNT_BASE = 14;
 const HUD_ICON_RADIUS = 9;
@@ -275,11 +282,12 @@ function circleIntersectsRect(circle, rect) {
 }
 
 function rectFitsBounds(rect, bounds) {
+  const eps = 1;
   return (
-    rect.minX >= bounds.minX &&
-    rect.minY >= bounds.minY &&
-    rect.maxX <= bounds.maxX &&
-    rect.maxY <= bounds.maxY
+    rect.minX >= bounds.minX - eps &&
+    rect.minY >= bounds.minY - eps &&
+    rect.maxX <= bounds.maxX + eps &&
+    rect.maxY <= bounds.maxY + eps
   );
 }
 
@@ -309,9 +317,9 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
         ? 1
         : 0;
   const threatIcon =
-    chevrons > 0 ? size * (chevrons === 2 ? THREAT_ICON_WIDTH : 0.42) : 0;
+    chevrons > 0 ? size * THREAT_ICON_WIDTH : 0;
   const threatGap =
-    chevrons > 0 ? size * (chevrons === 2 ? THREAT_ICON_GAP : 0.16) : 0;
+    chevrons > 0 ? size * THREAT_ICON_GAP : 0;
   const contentWidth =
     paddingX * 2 +
     markerRadius * 2 +
@@ -661,12 +669,12 @@ function obstacleIsOwn(label, obstacle) {
   return false;
 }
 
-function freeSpotFits(rect, obstacles, bounds, label = null) {
+function freeSpotFits(rect, obstacles, bounds, label = null, gapOverride = null) {
   if (!rectFitsBounds(rect, bounds)) return false;
   if (label && label.clearRadius > 0 && label.anchor) {
     if (
       circleRectOverlap(
-        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius },
+        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius + 0.25 },
         rect,
         0,
       )
@@ -674,9 +682,43 @@ function freeSpotFits(rect, obstacles, bounds, label = null) {
       return false;
     }
   }
+  const gap =
+    gapOverride !== null && gapOverride !== undefined
+      ? gapOverride
+      : LABEL_GAP + 0.5 * (label && label.labelScale ? label.labelScale : 1);
   for (const obstacle of obstacles) {
     if (obstacleIsOwn(label, obstacle)) continue;
-    if (obstacleHitsRect(obstacle, rect, LABEL_GAP)) return false;
+    if (obstacle.fleetAnchor && label && label.target !== 'fleet') continue;
+    if (obstacleHitsRect(obstacle, rect, gap)) return false;
+  }
+  return true;
+}
+
+function badgeHoldGap(label) {
+  return LABEL_GAP + 5 * (label && label.labelScale ? label.labelScale : 1);
+}
+
+function holdSpotFits(rect, obstacles, bounds, label) {
+  if (!rectFitsBounds(rect, bounds)) return false;
+  if (label && label.clearRadius > 0 && label.anchor) {
+    if (
+      circleRectOverlap(
+        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius + 0.25 },
+        rect,
+        0,
+      )
+    ) {
+      return false;
+    }
+  }
+  const normalGap = LABEL_GAP + 0.5 * (label && label.labelScale ? label.labelScale : 1);
+  const badgeGap = badgeHoldGap(label);
+  for (const obstacle of obstacles) {
+    if (obstacleIsOwn(label, obstacle)) continue;
+    if (obstacle.fleetAnchor && label && label.target !== 'fleet') continue;
+    if (obstacleHitsRect(obstacle, rect, obstacle.badge ? badgeGap : normalGap)) {
+      return false;
+    }
   }
   return true;
 }
@@ -705,6 +747,62 @@ function findFreeGridSpot(label, obstacles, bounds) {
   return null;
 }
 
+function finalizePlacement(label, x, y, obstacles, side = undefined) {
+  const placed = {
+    ...label,
+    x,
+    y,
+    rect: rectFromCenter(x, y, label.width, label.height),
+  };
+  if (label.target === 'fleet' && side !== undefined) placed.side = side;
+  const dxAnchor = x - label.anchor.x;
+  const dyAnchor = y - label.anchor.y;
+  const anchorDistance = Math.hypot(dxAnchor, dyAnchor);
+  const nearestEdge =
+    anchorDistance -
+    supportAtAngle(
+      label.width / 2,
+      label.height / 2,
+      Math.atan2(dyAnchor, dxAnchor),
+    );
+  placed.displaced =
+    nearestEdge > (label.clearRadius || 0) + 8 * (label.labelScale || 1);
+  obstacles.push({ kind: 'rect', ...placed.rect, badge: true });
+  if (label.pip > 0 && label.pointerTarget) {
+    const dx = label.pointerTarget.x - x;
+    const dy = label.pointerTarget.y - y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const edge = Math.min(
+        Math.abs(ux) > 1e-5 ? label.width / 2 / Math.abs(ux) : Infinity,
+        Math.abs(uy) > 1e-5 ? label.height / 2 / Math.abs(uy) : Infinity,
+      );
+      obstacles.push({
+        kind: 'circle',
+        x: x + ux * (edge + label.pip),
+        y: y + uy * (edge + label.pip),
+        r: Math.max(2, label.pip * 0.6),
+      });
+    }
+  }
+  return placed;
+}
+
+function clampLabelPosition(label, x, y, bounds) {
+  const halfWidth = label.width / 2;
+  const halfHeight = label.height / 2;
+  const minX = bounds.minX + halfWidth;
+  const maxX = bounds.maxX - halfWidth;
+  const minY = bounds.minY + halfHeight;
+  const maxY = bounds.maxY - halfHeight;
+  return {
+    x: maxX >= minX ? clamp(x, minX, maxX) : (bounds.minX + bounds.maxX) / 2,
+    y: maxY >= minY ? clamp(y, minY, maxY) : (bounds.minY + bounds.maxY) / 2,
+  };
+}
+
 function placeLabels(labels, obstacles, bounds) {
   const placements = [];
   for (const label of labels) {
@@ -722,49 +820,572 @@ function placeLabels(labels, obstacles, bounds) {
         x: label.preferred.x,
         y: label.preferred.y,
       };
-    const halfWidth = label.width / 2;
-    const halfHeight = label.height / 2;
-    const minX = bounds.minX + halfWidth;
-    const maxX = bounds.maxX - halfWidth;
-    const minY = bounds.minY + halfHeight;
-    const maxY = bounds.maxY - halfHeight;
-    const x =
-      maxX >= minX ? clamp(chosen.x, minX, maxX) : (bounds.minX + bounds.maxX) / 2;
-    const y =
-      maxY >= minY ? clamp(chosen.y, minY, maxY) : (bounds.minY + bounds.maxY) / 2;
-    const placed = { ...label, x, y, rect: rectFromCenter(x, y, label.width, label.height) };
-    const dxAnchor = x - label.anchor.x;
-    const dyAnchor = y - label.anchor.y;
-    const anchorDistance = Math.hypot(dxAnchor, dyAnchor);
-    const nearestEdge =
-      anchorDistance -
-      supportAtAngle(
-        label.width / 2,
-        label.height / 2,
-        Math.atan2(dyAnchor, dxAnchor),
+    const position = clampLabelPosition(label, chosen.x, chosen.y, bounds);
+    placements.push(finalizePlacement(label, position.x, position.y, obstacles));
+  }
+  return placements;
+}
+
+function labelKey(label) {
+  if (label.target === 'planet') return `p:${label.planetId}`;
+  if (label.target === 'attack') return `a:${label.planetId}:${label.owner}`;
+  if (label.target === 'fleet') return `f:${label.fleetId}`;
+  return `${label.target}:${label.planetId ?? label.fleetId ?? 0}`;
+}
+
+function sideComponent(label, ox, oy) {
+  const heading = Number.isFinite(label.heading)
+    ? label.heading
+    : label.baseAngle - Math.PI;
+  const fx = Number.isFinite(label.headingCos)
+    ? label.headingCos
+    : Math.cos(heading);
+  const fy = Number.isFinite(label.headingSin)
+    ? label.headingSin
+    : Math.sin(heading);
+  const len = Math.hypot(ox, oy);
+  if (!(len > 1e-6)) return 0;
+  return (fx * oy - fy * ox) / len;
+}
+
+function allowedBySide(label, ox, oy, side) {
+  if (label.target !== 'fleet') return true;
+  return sideComponent(label, ox, oy) * side >= FLEET_SIDE_MIN;
+}
+
+function labelWithSide(label, side) {
+  if (label.target !== 'fleet' || !label.sideParams) return label;
+  const params = label.sideParams[side > 0 ? 1 : -1];
+  if (!params) return label;
+  return {
+    ...label,
+    baseAngle: params.baseAngle,
+    baseDistance: params.baseDistance,
+    baseClear: params.baseClear,
+    preferred: params.preferred,
+  };
+}
+
+function* candidateOffsets(label, side) {
+  const source = labelWithSide(label, side);
+  for (const position of labelCandidatePositions(source, label.labelScale)) {
+    const ox = position.x - label.anchor.x;
+    const oy = position.y - label.anchor.y;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    yield { x: ox, y: oy };
+  }
+}
+
+function limitOffsetStep(previous, target, maxStep) {
+  const dx = target.x - previous.x;
+  const dy = target.y - previous.y;
+  const len = Math.hypot(dx, dy);
+  if (!(len > maxStep) || len === 0) return { x: target.x, y: target.y };
+  const scale = maxStep / len;
+  return { x: previous.x + dx * scale, y: previous.y + dy * scale };
+}
+
+function wrapAngle(angle) {
+  let value = angle % TAU;
+  if (value > Math.PI) value -= TAU;
+  if (value <= -Math.PI) value += TAU;
+  return value;
+}
+
+function stepOffsetToward(previous, targetOffset, maxStep) {
+  const r0 = Math.hypot(previous.x, previous.y);
+  const r1 = Math.hypot(targetOffset.x, targetOffset.y);
+  if (r0 < 1e-3) return limitOffsetStep(previous, targetOffset, maxStep);
+  const a0 = Math.atan2(previous.y, previous.x);
+  const a1 = Math.atan2(targetOffset.y, targetOffset.x);
+  const da = wrapAngle(a1 - a0);
+  const maxArc = maxStep / Math.max(r0, 1);
+  const na = a0 + clamp(da, -maxArc, maxArc);
+  let nr = r0;
+  if (r1 > r0) {
+    nr = r0 + clamp(r1 - r0, 0, maxStep);
+  } else if (Math.abs(da) <= maxArc + 1e-6) {
+    nr = r0 + clamp(r1 - r0, -maxStep, 0);
+  }
+  const next = { x: Math.cos(na) * nr, y: Math.sin(na) * nr };
+  return limitOffsetStep(previous, next, maxStep);
+}
+
+function preferredOffsetFor(label, side) {
+  if (label.target === 'fleet' && label.sideParams) {
+    const params = label.sideParams[side > 0 ? 1 : -1];
+    if (params) return { x: params.offsetX, y: params.offsetY };
+  }
+  return {
+    x: label.preferred.x - label.anchor.x,
+    y: label.preferred.y - label.anchor.y,
+  };
+}
+
+function findFreeOffsetGrid(label, obstacles, bounds, prevOffset, side) {
+  const scale = label.labelScale || 1;
+  const step = Math.max(10, 8 * scale);
+  let best = null;
+  let bestCost = Infinity;
+  for (const grid of GRID_SEARCH_OFFSETS) {
+    const ox = grid.dx * step;
+    const oy = grid.dy * step;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    const rect = rectFromCenter(
+      label.anchor.x + ox,
+      label.anchor.y + oy,
+      label.width,
+      label.height,
+    );
+    if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+    const cost = Math.hypot(ox - prevOffset.x, oy - prevOffset.y);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { x: ox, y: oy };
+      if (cost <= step * 0.75) break;
+    }
+  }
+  return best;
+}
+
+function placeFreshOffset(label, obstacles, bounds, preferredSide) {
+  const sides =
+    label.target === 'fleet'
+      ? [preferredSide, -preferredSide]
+      : [1];
+  for (const side of sides) {
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
       );
-    placed.displaced =
-      nearestEdge > (label.clearRadius || 0) + 8 * (label.labelScale || 1);
-    obstacles.push({ kind: 'rect', ...placed.rect });
-    if (label.pip > 0 && label.pointerTarget) {
-      const dx = label.pointerTarget.x - x;
-      const dy = label.pointerTarget.y - y;
-      const len = Math.hypot(dx, dy);
-      if (len > 1) {
-        const ux = dx / len;
-        const uy = dy / len;
-        const edge = Math.min(
-          Math.abs(ux) > 1e-5 ? label.width / 2 / Math.abs(ux) : Infinity,
-          Math.abs(uy) > 1e-5 ? label.height / 2 / Math.abs(uy) : Infinity,
-        );
-        obstacles.push({
-          kind: 'circle',
-          x: x + ux * (edge + label.pip),
-          y: y + uy * (edge + label.pip),
-          r: Math.max(2, label.pip * 0.6),
-        });
+      if (freeSpotFits(rect, obstacles, bounds, label)) {
+        return { x: offset.x, y: offset.y, side };
       }
     }
+  }
+  for (const side of sides) {
+    const grid = findFreeOffsetGrid(label, obstacles, bounds, { x: 0, y: 0 }, side);
+    if (grid) return { ...grid, side };
+  }
+  const offset = preferredOffsetFor(label, sides[0]);
+  return { ...offset, side: sides[0] };
+}
+
+function freshFleetOffset(label, obstacles, bounds) {
+  const preferredSide = label.sidePreference || 1;
+  let best = null;
+  for (const side of [preferredSide, -preferredSide]) {
+    const preferred = preferredOffsetFor(label, side);
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+      const cost =
+        Math.hypot(offset.x - preferred.x, offset.y - preferred.y) +
+        0.15 * Math.hypot(offset.x, offset.y);
+      if (!best || cost < best.cost - 1e-9) {
+        best = { x: offset.x, y: offset.y, side, cost };
+      }
+    }
+  }
+  if (best) return best;
+  for (const side of [preferredSide, -preferredSide]) {
+    const grid = findFreeOffsetGrid(
+      label,
+      obstacles,
+      bounds,
+      preferredOffsetFor(label, side),
+      side,
+    );
+    if (grid) return { ...grid, side };
+  }
+  const offset = preferredOffsetFor(label, preferredSide);
+  return { ...offset, side: preferredSide };
+}
+
+function findTargetOffset(label, obstacles, bounds, prevOffset, prefOffset, side) {
+  const badgeGap = badgeHoldGap(label);
+  const step = Math.max(1, EASE_PER_TICK * label.labelScale);
+  const findPass = (comfortableOnly) => {
+    let best = null;
+    let bestCost = Infinity;
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+      if (comfortableOnly) {
+        let tight = false;
+        for (const obstacle of obstacles) {
+          if (!obstacle.badge || obstacleIsOwn(label, obstacle)) continue;
+          if (obstacleHitsRect(obstacle, rect, badgeGap)) {
+            tight = true;
+            break;
+          }
+        }
+        if (tight) continue;
+      }
+      const dPrev = Math.hypot(offset.x - prevOffset.x, offset.y - prevOffset.y);
+      const dPref = Math.hypot(offset.x - prefOffset.x, offset.y - prefOffset.y);
+      const cost = dPrev + dPref * 0.25;
+      if (cost >= bestCost - 1e-9) continue;
+      if (
+        pathIsClear(
+          label,
+          obstacles,
+          bounds,
+          prevOffset,
+          offset,
+          step,
+          HOLD_GAP,
+          10,
+        )
+      ) {
+        best = offset;
+        bestCost = cost;
+        if (cost < step) break;
+      }
+    }
+    return best;
+  };
+  const comfortable = findPass(true);
+  if (comfortable) return comfortable;
+  const free = findPass(false);
+  if (free) return free;
+  const grid = findFreeOffsetGrid(label, obstacles, bounds, prevOffset, side);
+  if (
+    grid &&
+    pathIsClear(label, obstacles, bounds, prevOffset, grid, step, HOLD_GAP, 10)
+  ) {
+    return grid;
+  }
+  return null;
+}
+
+function pathIsClear(label, obstacles, bounds, from, to, maxStep, gap, limit = 10) {
+  let current = { x: from.x, y: from.y };
+  for (let i = 0; i < limit; i += 1) {
+    const distance = Math.hypot(to.x - current.x, to.y - current.y);
+    if (distance < 0.75) return true;
+    const next = stepOffsetToward(current, to, Math.max(1, maxStep));
+    const rect = rectFromCenter(
+      label.anchor.x + next.x,
+      label.anchor.y + next.y,
+      label.width,
+      label.height,
+    );
+    if (!freeSpotFits(rect, obstacles, bounds, label, gap)) return false;
+    current = next;
+  }
+  return true;
+}
+
+function findFreeStep(
+  label,
+  obstacles,
+  bounds,
+  prevOffset,
+  target,
+  maxStep,
+  side,
+  gap = null,
+) {
+  const direct = Math.atan2(target.y - prevOffset.y, target.x - prevOffset.x);
+  let best = null;
+  let bestCost = Infinity;
+  for (const fraction of [1, 0.8, 0.6, 0.4, 0.2]) {
+    const radius = maxStep * fraction;
+    if (!(radius > 0.5)) continue;
+    for (let i = 0; i < 24; i += 1) {
+      let delta = 0;
+      if (i > 0) {
+        const step = Math.ceil(i / 2);
+        delta = (i % 2 === 1 ? 1 : -1) * step * (TAU / 24);
+      }
+      const angle = direct + delta;
+      const ox = prevOffset.x + Math.cos(angle) * radius;
+      const oy = prevOffset.y + Math.sin(angle) * radius;
+      if (!allowedBySide(label, ox, oy, side)) continue;
+      const rect = rectFromCenter(
+        label.anchor.x + ox,
+        label.anchor.y + oy,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label, gap)) continue;
+      const cost = Math.hypot(ox - target.x, oy - target.y);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = { x: ox, y: oy };
+      }
+    }
+  }
+  return best;
+}
+
+function placeLabelsWithMemory(labels, obstacles, bounds, memory, dt, tick) {
+  const seq = (memory.__seq = (memory.__seq || 0) + 1) + 0;
+  const previousSeq = seq - 1;
+  for (const [key, entry] of memory) {
+    if (
+      entry &&
+      Number.isFinite(entry.tick) &&
+      Number.isFinite(tick) &&
+      tick - entry.tick > MEMORY_TTL_TICKS
+    ) {
+      memory.delete(key);
+    }
+  }
+  const placedObstacles = [];
+  const reservedByKey = new Map();
+  for (const label of labels) {
+    const key = label.key || labelKey(label);
+    label.key = key;
+    const stored = memory.get(key);
+    const previous =
+      stored && stored.seq === previousSeq ? stored : null;
+    if (!previous) continue;
+    const rect = rectFromCenter(
+      label.anchor.x + previous.offsetX,
+      label.anchor.y + previous.offsetY,
+      label.width,
+      label.height,
+    );
+    const obstacle = { kind: 'rect', ...rect, reservedKey: key, badge: true };
+    reservedByKey.set(key, obstacle);
+  }
+
+  const placements = [];
+  for (const label of labels) {
+    const key = label.key;
+    const stored = memory.get(key);
+    const previous =
+      stored && stored.seq === previousSeq ? stored : null;
+    reservedByKey.delete(key);
+    const reservedList = Array.from(reservedByKey.values());
+    const isFleet = label.target === 'fleet';
+    const staticForLabel = isFleet
+      ? obstacles.filter((obstacle) => !obstacle.orbit && !obstacle.fleetAnchor)
+      : obstacles;
+    const allObstacles = staticForLabel.concat(
+      placedObstacles,
+      reservedList,
+    );
+    const holdObstacles = staticForLabel.concat(placedObstacles);
+
+    let side =
+      previous && (previous.side === 1 || previous.side === -1)
+        ? previous.side
+        : label.sidePreference || 1;
+    let prevOffset = previous
+      ? { x: previous.offsetX, y: previous.offsetY }
+      : null;
+    if (
+      prevOffset &&
+      label.target === 'fleet' &&
+      !allowedBySide(label, prevOffset.x, prevOffset.y, side)
+    ) {
+      const component = sideComponent(label, prevOffset.x, prevOffset.y);
+      side = component >= 0 ? 1 : -1;
+      if (!allowedBySide(label, prevOffset.x, prevOffset.y, side)) {
+        prevOffset = null;
+      }
+    }
+
+    const prefOffset = preferredOffsetFor(label, side);
+    let chosen = null;
+
+    if (prevOffset) {
+      const previousRect = rectFromCenter(
+        label.anchor.x + prevOffset.x,
+        label.anchor.y + prevOffset.y,
+        label.width,
+        label.height,
+      );
+      if (holdSpotFits(previousRect, holdObstacles, bounds, label)) {
+        chosen = prevOffset;
+        if (dt > 0) {
+          const preferredRect = rectFromCenter(
+            label.anchor.x + prefOffset.x,
+            label.anchor.y + prefOffset.y,
+            label.width,
+            label.height,
+          );
+          if (freeSpotFits(preferredRect, allObstacles, bounds, label)) {
+            const back = stepOffsetToward(
+              prevOffset,
+              prefOffset,
+              RETURN_PER_TICK * label.labelScale * dt,
+            );
+            if (
+              Math.hypot(back.x - prevOffset.x, back.y - prevOffset.y) > 1e-6 &&
+              allowedBySide(label, back.x, back.y, side)
+            ) {
+              const backRect = rectFromCenter(
+                label.anchor.x + back.x,
+                label.anchor.y + back.y,
+                label.width,
+                label.height,
+              );
+              if (freeSpotFits(backRect, allObstacles, bounds, label)) chosen = back;
+            }
+          }
+        }
+      } else {
+        const ease = Math.max(1, dt) * EASE_PER_TICK * label.labelScale;
+        const target = findTargetOffset(
+          label,
+          allObstacles,
+          bounds,
+          prevOffset,
+          prefOffset,
+          side,
+        );
+        let detour = null;
+        if (target) {
+          const stepped = stepOffsetToward(prevOffset, target, ease);
+          const stepRect = rectFromCenter(
+            label.anchor.x + stepped.x,
+            label.anchor.y + stepped.y,
+            label.width,
+            label.height,
+          );
+          if (freeSpotFits(stepRect, allObstacles, bounds, label)) {
+            detour = stepped;
+          } else {
+            detour = findFreeStep(
+              label,
+              allObstacles,
+              bounds,
+              prevOffset,
+              target,
+              ease,
+              side,
+            );
+          }
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            allObstacles,
+            bounds,
+            prevOffset,
+            target || prefOffset,
+            ease,
+            side,
+            HOLD_GAP,
+          );
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            allObstacles,
+            bounds,
+            prevOffset,
+            target || prefOffset,
+            ease,
+            side,
+            0,
+          );
+        }
+        if (!detour) {
+          const targetWithoutReserved = findTargetOffset(
+            label,
+            holdObstacles,
+            bounds,
+            prevOffset,
+            prefOffset,
+            side,
+          );
+          if (targetWithoutReserved) {
+            const steppedWithoutReserved = stepOffsetToward(
+              prevOffset,
+              targetWithoutReserved,
+              ease,
+            );
+            const rectWithoutReserved = rectFromCenter(
+              label.anchor.x + steppedWithoutReserved.x,
+              label.anchor.y + steppedWithoutReserved.y,
+              label.width,
+              label.height,
+            );
+            if (freeSpotFits(rectWithoutReserved, holdObstacles, bounds, label)) {
+              detour = steppedWithoutReserved;
+            } else {
+              detour = findFreeStep(
+                label,
+                holdObstacles,
+                bounds,
+                prevOffset,
+                targetWithoutReserved,
+                ease,
+                side,
+                0,
+              );
+            }
+          }
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            holdObstacles,
+            bounds,
+            prevOffset,
+            prefOffset,
+            ease,
+            side,
+            0,
+          );
+        }
+        if (detour) {
+          chosen = detour;
+        } else if (freeSpotFits(previousRect, holdObstacles, bounds, label, 0)) {
+          chosen = prevOffset;
+        } else {
+          chosen = target ? stepOffsetToward(prevOffset, target, ease) : prevOffset;
+        }
+      }
+    }
+
+    if (!chosen) {
+      if (label.target === 'fleet' && label.sideParams) {
+        chosen = freshFleetOffset(label, allObstacles, bounds);
+        if (chosen.side === 1 || chosen.side === -1) side = chosen.side;
+      } else {
+        chosen = placeFreshOffset(label, allObstacles, bounds, side);
+      }
+    }
+
+    const position = clampLabelPosition(
+      label,
+      label.anchor.x + chosen.x,
+      label.anchor.y + chosen.y,
+      bounds,
+    );
+    const placed = finalizePlacement(
+      label,
+      position.x,
+      position.y,
+      placedObstacles,
+      side,
+    );
+    memory.set(key, {
+      offsetX: position.x - label.anchor.x,
+      offsetY: position.y - label.anchor.y,
+      side,
+      tick: Number.isFinite(tick) ? tick : 0,
+      seq,
+    });
     placements.push(placed);
   }
   return placements;
@@ -778,6 +1399,9 @@ function computeLayout({
   hideHud = false,
   camera = null,
   space = 'map',
+  memory = null,
+  dt = 0,
+  tick = 0,
 } = {}) {
   const safeView = view || {};
   const scale = sanitizeLabelScale(
@@ -829,20 +1453,6 @@ function computeLayout({
     viewPlanets.list.push(entry);
     viewPlanets.byId.set(info.id, entry);
   }
-  const viewClusters = new Map();
-  for (const [id, cluster] of clusters.entries()) {
-    const x = screenSpace ? (cluster.x - cam.x) * zoomX : cluster.x;
-    const y = screenSpace ? (cluster.y - cam.y) * zoomY : cluster.y;
-    viewClusters.set(id, {
-      ...cluster,
-      x,
-      y,
-      radius: screenSpace ? cluster.radius * zoom : cluster.radius,
-      shipPad: screenSpace ? 12 * zoom : 12,
-      mapX: cluster.x,
-      mapY: cluster.y,
-    });
-  }
   const obstacles = [];
   const labels = [];
   const bounds = closeUp
@@ -880,6 +1490,15 @@ function computeLayout({
 
   if (!hideHud) {
     const hud = hudLayout(state, scale);
+    obstacles.push({
+      kind: 'rect',
+      minX: screenSpace ? 0 : cam.x,
+      minY: screenSpace ? 0 : cam.y,
+      maxX: screenSpace ? VIEW_WIDTH : cam.x + cam.width,
+      maxY: screenSpace
+        ? hud.height
+        : cam.y + (hud.height * cam.height) / VIEW_HEIGHT,
+    });
     for (const rect of hud.rects) {
       let mapped = rect;
       if (!screenSpace) {
@@ -894,8 +1513,20 @@ function computeLayout({
     }
   }
 
-  const relaxOrbits = scale > 2.01;
+  const relaxOrbits = scale > 2.01 || closeUp;
   for (const info of viewPlanets.list) {
+    const worldRect = rectFromCenter(
+      info.center.x,
+      info.center.y,
+      Math.max(1, info.radius * 2),
+      Math.max(1, info.radius * 2),
+    );
+    obstacles.push({
+      kind: 'rect',
+      ...worldRect,
+      planetId: info.id,
+      world: true,
+    });
     if (relaxOrbits) {
       const half = info.radius + 1;
       obstacles.push({
@@ -910,18 +1541,33 @@ function computeLayout({
         y: info.center.y,
         r: info.orbitClear,
         planetId: info.id,
+        orbit: true,
       };
       if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
     }
   }
   if (!relaxOrbits) {
-    for (const [id, cluster] of viewClusters.entries()) {
+    for (const fleet of state.fleets || []) {
+      if (
+        !fleet ||
+        !(fleet.count > 0) ||
+        (fleet.planet !== null && fleet.planet !== undefined) ||
+        fleet.target === null ||
+        fleet.target === undefined
+      ) {
+        continue;
+      }
+      const mapAnchor = worldToCanvas(state, fleet.x, fleet.y);
+      const x = screenSpace ? (mapAnchor.x - cam.x) * zoomX : mapAnchor.x;
+      const y = screenSpace ? (mapAnchor.y - cam.y) * zoomY : mapAnchor.y;
+      const clear = screenSpace ? FLEET_CLEAR_RADIUS * zoom : FLEET_CLEAR_RADIUS;
       const circle = {
         kind: 'circle',
-        x: cluster.x,
-        y: cluster.y,
-        r: cluster.radius + cluster.shipPad + 4,
-        fleetId: id,
+        x,
+        y,
+        r: clear + 4,
+        fleetId: fleet.id,
+        fleetAnchor: true,
       };
       if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
     }
@@ -1008,10 +1654,7 @@ function computeLayout({
     ) {
       continue;
     }
-    const cluster = viewClusters.get(fleet.id);
-    const mapAnchor = clusters.has(fleet.id)
-      ? { x: clusters.get(fleet.id).x, y: clusters.get(fleet.id).y }
-      : worldToCanvas(state, fleet.x, fleet.y);
+    const mapAnchor = worldToCanvas(state, fleet.x, fleet.y);
     const anchor = screenSpace
       ? {
           x: (mapAnchor.x - cam.x) * zoomX,
@@ -1019,10 +1662,9 @@ function computeLayout({
         }
       : mapAnchor;
     if (!anchorAllowed(anchor, 18 * scale)) continue;
-    const clusterRadius = cluster
-      ? cluster.radius + cluster.shipPad
-      : 12 * zoom;
-    const clearRadius = clusterRadius + 4;
+    const clearRadius = screenSpace
+      ? FLEET_CLEAR_RADIUS * zoom
+      : FLEET_CLEAR_RADIUS;
     const text = countText(fleet.count);
     const targetPlanet = (state.planets || []).find((p) => p.id === fleet.target);
     const targetView = targetPlanet ? viewPlanets.byId.get(targetPlanet.id) : null;
@@ -1040,10 +1682,26 @@ function computeLayout({
       : targetPlanet
         ? Math.atan2(targetPlanet.y - fleet.y, targetPlanet.x - fleet.x)
         : 0;
-    const baseAngle = heading + Math.PI;
-    const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseClear = clearRadius + 4 * scale + metrics.pip;
-    const baseDistance = baseClear + support;
+    const sidePreference = fleet.id % 2 === 0 ? 1 : -1;
+    const sideParams = {};
+    for (const side of [1, -1]) {
+      const angle = heading + Math.PI - side * FLEET_SIDE_TILT;
+      const support = supportAtAngle(metrics.width / 2, metrics.height / 2, angle);
+      const baseClear = clearRadius + 4 * scale + metrics.pip;
+      const baseDistance = baseClear + support;
+      sideParams[side] = {
+        baseAngle: angle,
+        baseDistance,
+        baseClear,
+        offsetX: Math.cos(angle) * baseDistance,
+        offsetY: Math.sin(angle) * baseDistance,
+        preferred: {
+          x: anchor.x + Math.cos(angle) * baseDistance,
+          y: anchor.y + Math.sin(angle) * baseDistance,
+        },
+      };
+    }
+    const base = sideParams[sidePreference];
     labels.push({
       target: 'fleet',
       kind: hostile ? 'hostile-fleet' : 'fleet',
@@ -1056,13 +1714,15 @@ function computeLayout({
       ...metrics,
       labelScale: scale,
       anchor,
-      preferred: {
-        x: anchor.x + Math.cos(baseAngle) * baseDistance,
-        y: anchor.y + Math.sin(baseAngle) * baseDistance,
-      },
-      baseAngle,
-      baseDistance,
-      baseClear,
+      heading,
+      headingCos: Math.cos(heading),
+      headingSin: Math.sin(heading),
+      sidePreference,
+      sideParams,
+      preferred: base.preferred,
+      baseAngle: base.baseAngle,
+      baseDistance: base.baseDistance,
+      baseClear: base.baseClear,
       clearRadius,
       pointerTarget: targetView ? targetView.center : null,
       ownFleetId: fleet.id,
@@ -1078,7 +1738,9 @@ function computeLayout({
     return a.fleetId - b.fleetId;
   });
 
-  const placed = placeLabels(labels, obstacles, bounds);
+  const placed = memory
+    ? placeLabelsWithMemory(labels, obstacles, bounds, memory, dt, tick)
+    : placeLabels(labels, obstacles, bounds);
   const planetsOut = new Map();
   const attacksOut = new Map();
   const fleetsOut = new Map();
@@ -2087,6 +2749,9 @@ export function createMarks(canvas) {
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('marks could not get a 2D context');
+  const memory = new Map();
+  let lastTick = null;
+  let lastLayout = null;
 
   function draw(frame) {
     if (!frame || !frame.state || !canvas.width || !canvas.height) return;
@@ -2097,6 +2762,10 @@ export function createMarks(canvas) {
     const cam = sanitizeCamera(camera);
     const hideHud =
       Boolean(safeView.look) || Boolean(camera && camera.look === true);
+    const tick = Number.isFinite(Number(frame.tick)) ? Number(frame.tick) : 0;
+    const delta = lastTick === null ? 1 : tick - lastTick;
+    const dt = delta <= 0 ? 0 : Math.min(6, delta);
+    lastTick = tick;
     const layout = computeLayout({
       state,
       flight,
@@ -2105,7 +2774,11 @@ export function createMarks(canvas) {
       hideHud,
       camera: cam,
       space: 'screen',
+      memory,
+      dt,
+      tick,
     });
+    lastLayout = layout;
     const W = canvas.width;
     const H = canvas.height;
 
@@ -2136,7 +2809,17 @@ export function createMarks(canvas) {
       labelScale,
       hideHud,
     );
+    return layout;
   }
 
-  return { draw, layout: layoutMarks, ctx, canvas };
+  return {
+    draw,
+    layout: layoutMarks,
+    ctx,
+    canvas,
+    memory,
+    get lastLayout() {
+      return lastLayout;
+    },
+  };
 }

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createMatch, step } from '../game/rules/world.js';
+import { createMatch, step, winner } from '../game/rules/world.js';
 import { autoOrders } from '../game/rules/rival.js';
+import { createFlight } from '../game/draw/flight.js';
 import {
   GLYPHS,
   glyphWidth,
@@ -13,6 +14,7 @@ import {
   layoutMarks,
   sendCountFor,
   createMarks,
+  EASE_PER_TICK,
 } from '../game/draw/marks.js';
 import {
   SIDE_NAMES,
@@ -133,6 +135,42 @@ function fakeContext() {
 
 function fakeCanvas(width = 844, height = 390) {
   const ctx = fakeContext();
+  return { width, height, getContext: () => ctx, ctx };
+}
+
+function silentContext() {
+  const noop = () => {};
+  return {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    setTransform: noop,
+    clearRect: noop,
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    quadraticCurveTo: noop,
+    arc: noop,
+    rect: noop,
+    clip: noop,
+    fill: noop,
+    stroke: noop,
+    fillRect: noop,
+    setLineDash: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+  };
+}
+
+function silentCanvas(width = 844, height = 390) {
+  const ctx = silentContext();
   return { width, height, getContext: () => ctx, ctx };
 }
 
@@ -482,7 +520,7 @@ test('attacks include landed and inbound hostile fleets, and flying fleets read 
   assert.ok(!rectsOverlap(side0.rect, side1.rect));
 });
 
-test('a fleet badge follows its drawn cluster when flight bodies exist', () => {
+test('a fleet badge follows the rules fleet, not the drifting body cluster', () => {
   const state = syntheticState();
   const flight = {
     bodies: [
@@ -493,9 +531,14 @@ test('a fleet badge follows its drawn cluster when flight bodies exist', () => {
   };
   const layout = layoutMarks({ state, flight, labelScale: 1 });
   const badge = layout.fleetsById.get(104);
-  const expected = worldToCanvas(state, 640, 325);
+  const expected = worldToCanvas(state, 640, 320);
   assert.ok(Math.abs(badge.anchor.x - expected.x) < 1e-6);
   assert.ok(Math.abs(badge.anchor.y - expected.y) < 1e-6);
+
+  const empty = layoutMarks({ state, flight: { bodies: [] }, labelScale: 1 });
+  const emptyBadge = empty.fleetsById.get(104);
+  assert.ok(Math.abs(emptyBadge.anchor.x - expected.x) < 1e-6);
+  assert.ok(Math.abs(emptyBadge.anchor.y - expected.y) < 1e-6);
 });
 
 test('close-up cameras keep only marks anchored inside the view', () => {
@@ -642,4 +685,186 @@ test('createMarks handles a close-up camera, hidden HUD and scale cap without er
   assert.equal(calls.some((call) => call.name === 'fillRect'), false, 'HUD is hidden in look mode');
   assert.ok(calls.some((call) => call.name === 'stroke'));
   assert.ok(calls.some((call) => call.name === 'fill'));
+});
+
+function assertBadgesClear(layout, state, labelScale, { hud = true } = {}) {
+  const placements = layout.placements;
+  const hudRects = hud ? hudLayout(state, labelScale).rects : [];
+  for (let i = 0; i < placements.length; i += 1) {
+    const rect = placements[i].rect;
+    assert.ok(rect.minX >= 0 && rect.minY >= 0, 'badge stays on canvas');
+    assert.ok(rect.maxX <= VIEW_WIDTH && rect.maxY <= VIEW_HEIGHT, 'badge stays on canvas');
+    for (let j = i + 1; j < placements.length; j += 1) {
+      assert.ok(!rectsOverlap(rect, placements[j].rect), 'badges do not overlap');
+    }
+    for (const hudRect of hudRects) {
+      assert.ok(!rectsOverlap(rect, hudRect), 'badges stay clear of the HUD');
+    }
+  }
+}
+
+function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnchor }) {
+  const seen = new Set();
+  for (const [id, badge] of layout.fleetsById) {
+    const fleet = state.fleets.find((item) => item.id === id);
+    assert.ok(fleet, `fleet ${id} exists`);
+    assert.equal(fleet.planet, null, 'fleet badge belongs to a flying fleet');
+    assert.notEqual(fleet.target, null, 'fleet badge belongs to a flying fleet');
+    assert.equal(
+      badge.text,
+      String(Math.max(0, Math.round(fleet.count))),
+      'badge shows its own fleet count',
+    );
+    const anchor = expectedAnchor(fleet);
+    assert.ok(
+      Math.hypot(badge.anchor.x - anchor.x, badge.anchor.y - anchor.y) < 1e-4,
+      `fleet ${id} badge is anchored to its rules fleet`,
+    );
+    const heading = Number.isFinite(fleet.angle)
+      ? fleet.angle
+      : fleet.target !== null
+        ? Math.atan2(
+            state.planets[fleet.target].y - fleet.y,
+            state.planets[fleet.target].x - fleet.x,
+          )
+        : 0;
+    const dx = badge.x - badge.anchor.x;
+    const dy = badge.y - badge.anchor.y;
+    const side = Math.sign(Math.cos(heading) * dy - Math.sin(heading) * dx);
+    assert.notEqual(side, 0, 'badge stays off its fleet heading line');
+    const prior = previous.get(id);
+    if (prior) {
+      const badgeMove = Math.hypot(badge.x - prior.x, badge.y - prior.y);
+      const anchorMove = Math.hypot(
+        badge.anchor.x - prior.anchorX,
+        badge.anchor.y - prior.anchorY,
+      );
+      assert.ok(
+        badgeMove <= anchorMove + EASE_PER_TICK * labelScale + 1e-4,
+        `fleet ${id} badge moved ${badgeMove.toFixed(2)} while its fleet moved ${anchorMove.toFixed(2)}`,
+      );
+      assert.equal(side, prior.side, `fleet ${id} badge flipped side in one step`);
+    }
+    previous.set(id, {
+      x: badge.x,
+      y: badge.y,
+      anchorX: badge.anchor.x,
+      anchorY: badge.anchor.y,
+      side,
+    });
+    seen.add(id);
+  }
+  for (const id of [...previous.keys()]) {
+    if (!seen.has(id)) previous.delete(id);
+  }
+}
+
+test('fleet numbers glide through a whole match without jumping or flipping sides', () => {
+  const state = createMatch({ seed: 1 });
+  const flight = createFlight(state);
+  const runs = [1, PHONE_SCALE].map((labelScale) => ({
+    labelScale,
+    memory: new Map(),
+    previous: new Map(),
+    lastTick: 0,
+  }));
+  for (let tick = 1; tick <= 6000; tick += 1) {
+    step(state, autoOrders(state));
+    flight.step(state);
+    for (const run of runs) {
+      const layout = layoutMarks({
+        state,
+        flight,
+        labelScale: run.labelScale,
+        memory: run.memory,
+        dt: 1,
+        tick: state.tick,
+      });
+      assertBadgesClear(layout, state, run.labelScale);
+      checkFleetBadgeTick({
+        state,
+        layout,
+        labelScale: run.labelScale,
+        previous: run.previous,
+        expectedAnchor: (fleet) => worldToCanvas(state, fleet.x, fleet.y),
+      });
+      run.lastTick = tick;
+    }
+    if (winner(state)) break;
+  }
+  for (const run of runs) {
+    assert.ok(run.lastTick > 5000, 'played a full seed-1 match');
+  }
+});
+
+test('fleet numbers stay glued in launch, arrival, battle, crowd and close-fight', () => {
+  for (const name of ['launch', 'arrival', 'battle', 'crowd', 'close-fight']) {
+    const scene = SCENES.get(name);
+    assert.ok(scene, `scene ${name} exists`);
+    const state = createMatch({ seed: scene.seed });
+    const flight = createFlight(state);
+    for (let tick = 0; tick < scene.ticks; tick += 1) {
+      step(state, autoOrders(state));
+      flight.step(state);
+    }
+    const look =
+      name === 'close-fight' ? { x: 890, y: 430, width: 320 } : null;
+    const camera = look
+      ? {
+          x: look.x,
+          y: look.y,
+          width: look.width,
+          height: (look.width * VIEW_HEIGHT) / VIEW_WIDTH,
+          zoomed: true,
+          look: true,
+        }
+      : { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
+    const zoomX = VIEW_WIDTH / camera.width;
+    const zoomY = VIEW_HEIGHT / camera.height;
+    const expectedAnchor = (fleet) => {
+      const point = worldToCanvas(state, fleet.x, fleet.y);
+      return {
+        x: (point.x - camera.x) * zoomX,
+        y: (point.y - camera.y) * zoomY,
+      };
+    };
+    const runs = [1, PHONE_SCALE].map((labelScale) => {
+      const phone = labelScale >= PHONE_SCALE;
+      const marks = createMarks(silentCanvas(phone ? 568 : 1280, phone ? 320 : 720));
+      const view = {
+        labelScale,
+        touch: false,
+        dragging: false,
+        sources: [],
+        pointer: null,
+        target: null,
+        ...(look ? { look } : {}),
+      };
+      return { labelScale, marks, view, previous: new Map() };
+    });
+    const ticks = name === 'launch' ? 90 : 60;
+    for (let i = 0; i < ticks; i += 1) {
+      step(state, autoOrders(state));
+      flight.step(state);
+      for (const run of runs) {
+        const layout = run.marks.draw({
+          state,
+          flight,
+          view: run.view,
+          camera,
+          tick: state.tick,
+          reducedMotion: false,
+        });
+        assert.ok(layout && Array.isArray(layout.placements));
+        assertBadgesClear(layout, state, run.labelScale, { hud: !look });
+        checkFleetBadgeTick({
+          state,
+          layout,
+          labelScale: run.labelScale,
+          previous: run.previous,
+          expectedAnchor,
+        });
+      }
+    }
+  }
 });
