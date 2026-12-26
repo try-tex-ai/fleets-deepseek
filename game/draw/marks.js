@@ -81,7 +81,7 @@ const SEND_BADGE = { height: 30, size: 20, paddingX: 9, gap: 0.12 };
 // they stay legible and still fit without covering worlds or each other.
 const BADGE_SCALE_MAX = 2;
 
-const TAG_POINT = 0.30;
+const TAG_POINT = 0.42;
 const MARKER_RADIUS = 0.32;
 const MARKER_GAP = 0.24;
 const THREAT_ICON_WIDTH = 0.62;
@@ -92,9 +92,9 @@ const DEFENSE_RING_OFFSET = 10.2;
 const THREAT_RING_OFFSET = 17.4;
 const HUD_NAME_BASE = 18;
 const HUD_COUNT_BASE = 14;
-const HUD_ICON_RADIUS = 7;
+const HUD_ICON_RADIUS = 9;
 const HUD_GAP = 7;
-const HUD_LEAD_BASE = 12;
+const HUD_LEAD_BASE = 13.5;
 const WARN_COLOR = '#ffe5ae';
 
 // A small geometric stroke alphabet, drawn by hand so numbers and words never
@@ -397,7 +397,7 @@ export function planetVisuals(state) {
       center,
       radius,
       extent,
-      clearRadius: planet.ships > 0 ? extent + 2 : radius + PLANET_EDGE_CLEAR,
+      clearRadius: radius + PLANET_EDGE_CLEAR,
       owner: planet.owner === 0 || planet.owner === 1 ? planet.owner : null,
     };
     list.push(info);
@@ -653,9 +653,29 @@ function obstacleOverlapArea(obstacle, rect) {
   return rectOverlapArea(rect, obstacle);
 }
 
-function freeSpotFits(rect, obstacles, bounds) {
+function obstacleIsOwn(label, obstacle) {
+  if (!label) return false;
+  if (
+    obstacle.planetId !== undefined &&
+    label.ownPlanetId !== undefined &&
+    obstacle.planetId === label.ownPlanetId
+  ) {
+    return true;
+  }
+  if (
+    obstacle.fleetId !== undefined &&
+    label.ownFleetId !== undefined &&
+    obstacle.fleetId === label.ownFleetId
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function freeSpotFits(rect, obstacles, bounds, label = null) {
   if (!rectFitsBounds(rect, bounds)) return false;
   for (const obstacle of obstacles) {
+    if (obstacleIsOwn(label, obstacle)) continue;
     if (obstacleHitsRect(obstacle, rect, LABEL_GAP)) return false;
   }
   return true;
@@ -680,7 +700,7 @@ function findFreeGridSpot(label, obstacles, bounds) {
     const x = anchorX + offset.dx * step;
     const y = anchorY + offset.dy * step;
     const rect = rectFromCenter(x, y, label.width, label.height);
-    if (freeSpotFits(rect, obstacles, bounds)) return { x, y };
+    if (freeSpotFits(rect, obstacles, bounds, label)) return { x, y };
   }
   return null;
 }
@@ -692,7 +712,7 @@ function placeLabels(labels, obstacles, bounds) {
     let found = null;
     for (const candidate of candidates) {
       const rect = rectFromCenter(candidate.x, candidate.y, label.width, label.height);
-      if (freeSpotFits(rect, obstacles, bounds)) {
+      if (freeSpotFits(rect, obstacles, bounds, label)) {
         found = candidate;
         break;
       }
@@ -744,13 +764,10 @@ export function layoutMarks({
     const radius = info.radius * zoom;
     const extent = info.extent * zoom;
     const orbitClear = extent + 8 * zoom;
-    const clearRadius =
-      info.planet.ships > 0
-        ? orbitClear
-        : Math.max(
-            radius + PLANET_EDGE_CLEAR,
-            radius + THREAT_RING_OFFSET * zoom + 4,
-          );
+    const clearRadius = Math.max(
+      radius + PLANET_EDGE_CLEAR,
+      radius + THREAT_RING_OFFSET * zoom + 4,
+    );
     const entry = {
       ...info,
       center,
@@ -804,15 +821,22 @@ export function layoutMarks({
   }
 
   for (const info of viewPlanets.list) {
-    const circle = { kind: 'circle', x: info.center.x, y: info.center.y, r: info.clearRadius };
+    const circle = {
+      kind: 'circle',
+      x: info.center.x,
+      y: info.center.y,
+      r: info.orbitClear,
+      planetId: info.id,
+    };
     if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
   }
-  for (const cluster of viewClusters.values()) {
+  for (const [id, cluster] of viewClusters.entries()) {
     const circle = {
       kind: 'circle',
       x: cluster.x,
       y: cluster.y,
       r: cluster.radius + 12 * zoom + 4,
+      fleetId: id,
     };
     if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
   }
@@ -844,6 +868,7 @@ export function layoutMarks({
       baseAngle,
       baseDistance,
       clearRadius: info.clearRadius,
+      ownPlanetId: planet.id,
     });
   }
 
@@ -878,6 +903,7 @@ export function layoutMarks({
         baseDistance,
         clearRadius: info.clearRadius,
         pointerTarget: info.center,
+        ownPlanetId: info.id,
       });
     }
   }
@@ -945,6 +971,7 @@ export function layoutMarks({
       baseDistance,
       clearRadius,
       pointerTarget: targetView ? targetView.center : null,
+      ownFleetId: fleet.id,
     });
   }
 
@@ -1124,13 +1151,18 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       const start = -Math.PI / 2;
       const end = start + TAU * ratio;
       const arcColor = critical ? WARN_COLOR : color;
+      const arcAlpha = critical
+        ? reducedMotion
+          ? 0.96
+          : 0.74 + 0.26 * (0.5 + 0.5 * Math.sin(tick * 0.22))
+        : 0.96;
       ctx.beginPath();
       ctx.arc(0, 0, defRadius, start, end);
       ctx.strokeStyle = arcColor;
       ctx.globalAlpha = 0.28;
       ctx.lineWidth = 7 * ringScale;
       ctx.stroke();
-      ctx.globalAlpha = 0.96;
+      ctx.globalAlpha = arcAlpha;
       ctx.lineWidth = 3 * ringScale;
       ctx.stroke();
       if (ratio < 0.999) {
@@ -1166,10 +1198,10 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       const attackerColor =
         attackers.length > 1 ? TEXT : ownerColor(attackers[0].owner);
       const pulse = reducedMotion
-        ? 0.78
-        : 0.55 + 0.26 * (0.5 + 0.5 * Math.sin(tick * 0.22));
+        ? 0.84
+        : 0.58 + 0.28 * (0.5 + 0.5 * Math.sin(tick * 0.22));
       const attackRadius = radius + THREAT_RING_OFFSET;
-      const segments = 8;
+      const segments = 10;
       const segAngle = TAU / segments;
       ctx.save();
       ctx.translate(x, y);
@@ -1182,16 +1214,16 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
           ctx.arc(0, 0, attackRadius, a0, a1);
           if (pass === 0) {
             ctx.strokeStyle = attackerColor;
-            ctx.globalAlpha = 0.2;
-            ctx.lineWidth = 7.5 * ringScale;
+            ctx.globalAlpha = 0.22;
+            ctx.lineWidth = 8 * ringScale;
           } else if (pass === 1) {
             ctx.strokeStyle = OUTLINE;
-            ctx.globalAlpha = 0.58;
-            ctx.lineWidth = 5.2 * ringScale;
+            ctx.globalAlpha = 0.60;
+            ctx.lineWidth = 5.6 * ringScale;
           } else {
             ctx.strokeStyle = attackerColor;
             ctx.globalAlpha = pulse;
-            ctx.lineWidth = 2.6 * ringScale;
+            ctx.lineWidth = 3 * ringScale;
           }
           ctx.stroke();
         }
@@ -1200,9 +1232,9 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       ctx.fillStyle = attackerColor;
       for (let i = 0; i < segments; i += 1) {
         const a = i * segAngle + 0.17 + segAngle * 0.31;
-        const inner = attackRadius - 3.6 * ringScale;
-        const outer = attackRadius + 0.4 * ringScale;
-        const spread = 0.075;
+        const inner = attackRadius - 5 * ringScale;
+        const outer = attackRadius + 0.6 * ringScale;
+        const spread = 0.085;
         ctx.beginPath();
         ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
         ctx.lineTo(Math.cos(a - spread) * outer, Math.sin(a - spread) * outer);
