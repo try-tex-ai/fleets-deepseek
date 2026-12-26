@@ -36,6 +36,7 @@ import {
 
 const TAU = Math.PI * 2;
 const MAX_PLANETS = 12;
+const MAX_HULLS = 400;
 const MAX_FX = 9000;
 const FLOATS_PER_FX = 13;
 const FLOATS_PER_HULL_VERT = 9;
@@ -658,7 +659,7 @@ export function fillHullInstances(hulls, bodies, planets) {
     });
   for (const body of living) {
     const group = body.owner === 0 ? hulls.blue : body.owner === 1 ? hulls.red : null;
-    if (!group || group.count >= MAX_FX) continue;
+    if (!group || group.count >= MAX_HULLS) continue;
     const center = body.canvasCenter || { x: 0, y: 0 };
     const o = group.count * FLOATS_PER_HULL_INSTANCE;
     const d = group.data;
@@ -710,7 +711,7 @@ export function createShips(gl) {
     gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 28);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ARRAY_BUFFER, MAX_FX * FLOATS_PER_HULL_INSTANCE * 4, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_HULLS * FLOATS_PER_HULL_INSTANCE * 4, gl.DYNAMIC_DRAW);
     const istride = FLOATS_PER_HULL_INSTANCE * 4;
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, istride, 0);
@@ -812,7 +813,8 @@ export function createShips(gl) {
       if (body) ownerById.set(body.id, body.owner);
     }
     const time = tick / 60;
-    const flashScale = frame.reducedMotion ? 0.5 : 1;
+    const still = frame.reducedMotion === true;
+    const flashScale = still ? 0.5 : 1;
 
     // Engine wakes: soft tapers no longer than about three ships.
     for (const body of bodies) {
@@ -828,7 +830,9 @@ export function createShips(gl) {
       const occ = occluderFor(body, planets.index);
       const col = ownerAccent(body.owner);
       const light = ownerAccentLight(body.owner);
-      const flicker = 0.88 + 0.12 * Math.sin(time * 6.4 + body.id * 2.11 + (body.bank || 0) * 3);
+      const flicker = still
+        ? 0.94
+        : 0.88 + 0.12 * Math.sin(time * 6.4 + body.id * 2.11 + (body.bank || 0) * 3);
       for (let e = 0; e < engines.length; e += 1) {
         const [ex, ey] = engines[e];
         const nx = center.x + ex * cs - ey * sn;
@@ -903,9 +907,9 @@ export function createShips(gl) {
         backLen * 0.5, 3.4, ang, 1, col, 0.68 * fade, 0.92, 0);
       writeFx(fxFront, hx - Math.cos(ang) * backLen * 0.5, hy - Math.sin(ang) * backLen * 0.5,
         backLen * 0.5, 1.35, ang, 1, [1.0, 0.97, 0.88], 0.98 * fade, 0.96, 0);
-      writeFx(fxFront, hx, hy, 3.0, 3.0, 0, 0, [1.0, 0.95, 0.82], 0.85 * fade, 0.25, 0);
-      if (age <= 2) {
-        const mf = (1 - age / 3) * flashScale;
+      writeFx(fxFront, hx, hy, 3.0, 3.0, 0, 0, [1.0, 0.95, 0.82], 0.85 * fade * (still ? 0.6 : 1), 0.25, 0);
+      if (!still && age <= 2) {
+        const mf = 1 - age / 3;
         const ms = 3.2 + 2.0 * (1 - age / 3);
         writeFx(fxFront, origin.x, origin.y, ms, ms, 0, 0, col, 0.55 * mf, 0.5, 0);
       }
@@ -916,12 +920,14 @@ export function createShips(gl) {
           1,
         );
         const ia = (1 - impact) * (1 - impact);
-        writeFx(fxFront, hit.x, hit.y, 3.4 + 6.8 * impact, 3.4 + 6.8 * impact, 0, 0,
-          [1.0, 0.86, 0.62], 0.90 * ia * flashScale, 0.3, 0);
-        writeFx(fxFront, hit.x, hit.y, 5.2 + 6.2 * impact, 1.25, ang, 1,
-          [1.0, 0.95, 0.82], 0.70 * ia * flashScale, 0.5, 0);
-        writeFx(fxFront, hit.x, hit.y, 4.6 + 5.6 * impact, 1.15, ang + Math.PI / 2, 1,
-          [1.0, 0.95, 0.82], 0.55 * ia * flashScale, 0.5, 0);
+        if (!still) {
+          writeFx(fxFront, hit.x, hit.y, 3.4 + 6.8 * impact, 3.4 + 6.8 * impact, 0, 0,
+            [1.0, 0.86, 0.62], 0.90 * ia, 0.3, 0);
+          writeFx(fxFront, hit.x, hit.y, 5.2 + 6.2 * impact, 1.25, ang, 1,
+            [1.0, 0.95, 0.82], 0.70 * ia, 0.5, 0);
+          writeFx(fxFront, hit.x, hit.y, 4.6 + 5.6 * impact, 1.15, ang + Math.PI / 2, 1,
+            [1.0, 0.95, 0.82], 0.55 * ia, 0.5, 0);
+        }
         const ringSize = (4.5 + 8.0 * impact) / 0.79;
         writeFx(fxFront, hit.x, hit.y, ringSize, ringSize, 0, 2, col, 0.30 * ia, 0.12, 0);
       }
@@ -945,18 +951,18 @@ export function createShips(gl) {
       const light = ownerAccentLight(event.owner);
       const spin = hash(seed, 5) * TAU;
 
-      if (age < 8) {
+      if (!still && age < 8) {
         const f = age / 8;
         const size = (3.2 + 9.5 * Math.pow(f, 0.6)) * big;
         writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          [1.0, 0.94, 0.80], 0.95 * flashScale * Math.pow(1 - f, 2.1), 0.22, 0);
+          [1.0, 0.94, 0.80], 0.95 * Math.pow(1 - f, 2.1), 0.22, 0);
       }
-      if (age < 16) {
+      if (!still && age < 16) {
         const f = age / 16;
         const size = (5 + 17 * Math.pow(f, 0.55)) * big;
         const cc = mixRgb([1.0, 0.88, 0.62], col, 0.5 + 0.4 * f);
         writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          cc, 0.58 * flashScale * Math.pow(1 - f, 1.5), 0.46, 0);
+          cc, 0.58 * Math.pow(1 - f, 1.5), 0.46, 0);
       }
       for (let k = 0; k < 3; k += 1) {
         const delay = hash(seed, 23 + k) * 4;
@@ -978,7 +984,7 @@ export function createShips(gl) {
       }
       const ringR = (4.5 + 30 * Math.sqrt(fSlow) * big) / 0.79;
       writeFx(fxFront, center.x, center.y, ringR, ringR, 0, 2,
-        age < 8 ? [1.0, 0.86, 0.62] : light, 0.38 * fade, 0.050, 0);
+        !still && age < 8 ? [1.0, 0.86, 0.62] : light, 0.38 * fade, 0.050, 0);
       const sparks = 8 + Math.floor(hash(seed, 31) * 5);
       for (let k = 0; k < sparks; k += 1) {
         const a = hash(seed, 40 + k * 3) * TAU;
