@@ -368,7 +368,7 @@ export function hudLayout(state, labelScale) {
   const nameBase = 17;
   const countBase = 14;
   const iconR = 6.5;
-  const gap = 7;
+  const gap = 9;
 
   let planets = [0, 0];
   let ships = [0, 0];
