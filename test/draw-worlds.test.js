@@ -328,8 +328,9 @@ test('worlds use two draw calls at most and warm both programs first', () => {
   warmWorlds.draw(frame(state, { warm: true }));
   warmWorlds.drawEffects(frame(state, { warm: true }));
   assert.equal(warmGl.draws, 2);
-  assert.equal(warmGl.instanced, 1);
-  assert.ok(warmGl.instances[0] >= 4);
+  assert.equal(warmGl.instanced, 2);
+  assert.equal(warmGl.instances[0], 4, 'one sky instance plus three worlds');
+  assert.ok(warmGl.instances[1] >= 4);
 });
 
 test('a planet fall uses the additive pass and stays inside the draw budget', () => {
@@ -344,8 +345,8 @@ test('a planet fall uses the additive pass and stays inside the draw budget', ()
   worlds.draw(frame(state, { flight }));
   worlds.drawEffects(frame(state, { flight }));
   assert.equal(gl.draws, 2);
-  assert.equal(gl.instanced, 1);
-  assert.ok(gl.instances[0] > 0 && gl.instances[0] <= 1200);
+  assert.equal(gl.instanced, 2);
+  assert.ok(gl.instances[1] > 0 && gl.instances[1] <= 1200);
   const fall = gl.uniforms.get('uFall[0]');
   assert.ok(fall[4] > 0 && fall[4] < 1, 'the falling world advances through its fall');
   assert.equal(JSON.stringify(state), stateBefore, 'worlds never writes to the match');

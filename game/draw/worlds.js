@@ -9,6 +9,10 @@
  *   worlds.draw(frame);        // sky + all planets (1 draw call), first
  *   worlds.drawEffects(frame); // planet-falling light (0 or 1 draw call), after ships
  *
+ * The world pass is one instanced quad strip: instance 0 is the full screen
+ * of sky, each further instance is the bounding quad of one world. That keeps
+ * software WebGL from paying for every planet at every pixel.
+ *
  * frame = {
  *   state, flight, view, camera, tick, reducedMotion, warm,
  *   width, height,              // backing pixels of the battle canvas
@@ -45,7 +49,7 @@ const MAX_PLANETS = 12;
 const INTRO_TICKS = 150;
 const INTRO_ZOOM = 1.03;
 const END_TICKS = 110;
-const END_TICKS_LAST = 150;
+const END_TICKS_LAST = 105;
 const END_ZOOM = 1.42;
 const END_ZOOM_LAST = 1.72;
 const FALL_TICKS = 190;
@@ -54,20 +58,67 @@ const FLOATS_PER_FX = 12;
 const MAX_FX = 1200;
 const SHAKE_NORMAL = 0.0042;
 const SHAKE_LAST = 0.0075;
+const NEUTRAL_AIR = [0.34, 0.56, 0.88];
+const PLANET_QUAD = 2.65;
 
 const BG_VS = `#version 300 es
 precision highp float;
-out vec2 vUv;
+
+uniform vec4 uCam;
+uniform vec4 uPlanets[12];
+uniform vec4 uMeta[12];
+uniform vec4 uFall[12];
+uniform vec4 uEnv[12];
+uniform vec4 uTint[12];
+uniform vec4 uHalo[12];
+uniform vec4 uAir[12];
+
+out vec2 vLocal;
+flat out float vSky;
+flat out vec4 vShape;
+flat out vec4 vOwner;
+flat out vec4 vEnv;
+flat out vec4 vTint;
+flat out vec4 vHalo;
+flat out vec4 vAir;
+
 void main() {
-  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
-  vUv = p * 0.5 + 0.5;
-  gl_Position = vec4(p, 0.0, 1.0);
+  vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0,
+                     (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+  if (gl_InstanceID == 0) {
+    vSky = 1.0;
+    vLocal = vec2(0.0);
+    vShape = vec4(0.0);
+    vOwner = vec4(0.0);
+    vEnv = vec4(0.0);
+    vTint = vec4(0.0);
+    vHalo = vec4(1.0);
+    vAir = vec4(0.0);
+    gl_Position = vec4(corner, 0.0, 1.0);
+  } else {
+    int idx = gl_InstanceID - 1;
+    vec4 pl = uPlanets[idx];
+    vec4 me = uMeta[idx];
+    vec4 fl = uFall[idx];
+    vec4 env = uEnv[idx];
+    float extent = pl.z * ${PLANET_QUAD.toFixed(2)};
+    vec2 local = corner * extent;
+    vec2 world = pl.xy + local;
+    vec2 uv = (world - uCam.xy) / uCam.zw;
+    gl_Position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    vSky = 0.0;
+    vLocal = local;
+    vShape = vec4(pl.z, me.x, me.w, me.y);
+    vOwner = vec4(pl.w, fl.y, me.z, fl.x);
+    vEnv = vec4(env.x, env.y, env.z, fl.z);
+    vTint = uTint[idx];
+    vHalo = uHalo[idx];
+    vAir = uAir[idx];
+  }
 }`;
 
 const BG_FS = `#version 300 es
 precision highp float;
-in vec2 vUv;
-out vec4 outColor;
 
 uniform vec2 uRes;
 uniform vec4 uCam;
@@ -75,10 +126,16 @@ uniform float uTick;
 uniform float uFlash;
 uniform vec3 uFlashCol;
 uniform float uCalm;
-uniform int uCount;
-uniform vec4 uPlanets[12];
-uniform vec4 uMeta[12];
-uniform vec4 uFall[12];
+
+in vec2 vLocal;
+flat in float vSky;
+flat in vec4 vShape;
+flat in vec4 vOwner;
+flat in vec4 vEnv;
+flat in vec4 vTint;
+flat in vec4 vHalo;
+flat in vec4 vAir;
+out vec4 outColor;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -138,27 +195,17 @@ float voronoiEdge(vec2 x) {
   return sqrt(f2) - sqrt(f1);
 }
 
-// Returns (bright rim, dark bowl) of a scatter of craters.
-vec2 craterLayer(vec2 p, float density) {
-  vec2 n = floor(p);
-  vec2 f = fract(p);
-  float rim = 0.0;
-  float bowl = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = vec2(float(i), float(j));
-      vec2 h = hash22(n + g);
-      if (h.x < density) {
-        vec2 center = g + 0.5 + (h - 0.5) * 0.52 - f;
-        float rad = 0.15 + 0.30 * fract(h.y * 7.3);
-        float dd = length(center) / rad;
-        float ring = smoothstep(0.70, 0.90, dd) * (1.0 - smoothstep(0.97, 1.17, dd));
-        float floorD = 1.0 - smoothstep(0.0, 0.72, dd);
-        rim = max(rim, ring * (0.62 + 0.38 * h.y));
-        bowl = max(bowl, floorD);
-      }
-    }
-  }
+// One crater per grid cell, without neighbour loops: a cheap ring and bowl.
+vec2 craterCell(vec2 p, float density) {
+  vec2 cell = floor(p);
+  vec2 lp = fract(p) - 0.5;
+  vec2 h = hash22(cell);
+  vec2 c = (h - 0.5) * 0.34;
+  float rad = 0.12 + 0.18 * fract(h.y * 7.3);
+  float on = step(density, hash21(cell + vec2(3.1, 7.7)));
+  float dd = length(lp - c) / rad;
+  float rim = smoothstep(0.68, 0.90, dd) * (1.0 - smoothstep(0.97, 1.16, dd)) * on;
+  float bowl = (1.0 - smoothstep(0.0, 0.72, dd)) * on;
   return vec2(rim, bowl);
 }
 
@@ -170,64 +217,17 @@ vec3 spinSphere(vec3 n, float tilt, float angle) {
 }
 
 vec3 ownerColor(float code) {
-  if (code < 0.5) return vec3(0.655, 0.706, 0.784);
-  if (code < 1.5) return vec3(0.220, 0.741, 0.973);
-  return vec3(0.961, 0.620, 0.043);
+  vec3 c = vec3(0.655, 0.706, 0.784);
+  c = mix(c, vec3(0.220, 0.741, 0.973), step(0.5, code));
+  c = mix(c, vec3(0.961, 0.620, 0.043), step(1.5, code));
+  return c;
 }
 
 vec3 ownerLight(float code) {
-  if (code < 0.5) return vec3(0.78, 0.83, 0.90);
-  if (code < 1.5) return vec3(0.729, 0.902, 0.992);
-  return vec3(0.992, 0.902, 0.541);
-}
-
-void palette(float kind, float k, out vec3 a, out vec3 b, out vec3 c) {
-  if (kind < 0.5) {
-    // Banded gas: indigo, lavender, rose cream.
-    a = mix(vec3(0.12, 0.09, 0.30), vec3(0.20, 0.13, 0.39), k);
-    b = mix(vec3(0.47, 0.36, 0.72), vec3(0.62, 0.47, 0.79), k);
-    c = vec3(0.94, 0.82, 0.88);
-  } else if (kind < 1.5) {
-    // Ocean and cloud: deep trench blue, teal shallows, white cloud.
-    a = mix(vec3(0.015, 0.10, 0.27), vec3(0.02, 0.17, 0.33), k);
-    b = mix(vec3(0.07, 0.42, 0.52), vec3(0.16, 0.58, 0.48), k);
-    c = vec3(0.93, 0.97, 1.0);
-  } else if (kind < 2.5) {
-    // Cracked ice: glaucous shadow, glacier blue, snow white.
-    a = mix(vec3(0.10, 0.24, 0.42), vec3(0.16, 0.32, 0.50), k);
-    b = mix(vec3(0.62, 0.82, 0.93), vec3(0.78, 0.91, 0.97), k);
-    c = vec3(0.97, 0.99, 1.0);
-  } else if (kind < 3.5) {
-    // Dry canyon: umber, rust ochre, pale sand.
-    a = mix(vec3(0.26, 0.10, 0.06), vec3(0.36, 0.14, 0.07), k);
-    b = mix(vec3(0.70, 0.36, 0.16), vec3(0.85, 0.52, 0.26), k);
-    c = vec3(0.98, 0.83, 0.58);
-  } else if (kind < 4.5) {
-    // Lava crust: basalt, molten orange, white-hot.
-    a = mix(vec3(0.075, 0.055, 0.06), vec3(0.15, 0.085, 0.075), k);
-    b = mix(vec3(0.90, 0.26, 0.05), vec3(1.0, 0.52, 0.10), k);
-    c = vec3(1.0, 0.88, 0.52);
-  } else if (kind < 5.5) {
-    // Ringed one: bronze shadow, pale gold, moonstone.
-    a = mix(vec3(0.20, 0.17, 0.09), vec3(0.30, 0.24, 0.12), k);
-    b = mix(vec3(0.64, 0.54, 0.30), vec3(0.82, 0.70, 0.42), k);
-    c = vec3(0.97, 0.92, 0.74);
-  } else if (kind < 6.5) {
-    // Moss and sea: deep forest, emerald meadow, pale sand.
-    a = mix(vec3(0.03, 0.14, 0.13), vec3(0.05, 0.21, 0.18), k);
-    b = mix(vec3(0.25, 0.56, 0.30), vec3(0.46, 0.72, 0.34), k);
-    c = vec3(0.86, 0.94, 0.78);
-  } else if (kind < 7.5) {
-    // Storm world: abyss slate, steel blue, lightning white.
-    a = mix(vec3(0.04, 0.075, 0.17), vec3(0.08, 0.12, 0.25), k);
-    b = mix(vec3(0.26, 0.38, 0.60), vec3(0.42, 0.54, 0.74), k);
-    c = vec3(0.90, 0.95, 1.0);
-  } else {
-    // Ash and dust: basalt grey, dust taupe, pale rim.
-    a = mix(vec3(0.10, 0.09, 0.10), vec3(0.17, 0.15, 0.15), k);
-    b = mix(vec3(0.46, 0.41, 0.38), vec3(0.62, 0.55, 0.50), k);
-    c = vec3(0.92, 0.88, 0.82);
-  }
+  vec3 c = vec3(0.78, 0.83, 0.90);
+  c = mix(c, vec3(0.729, 0.902, 0.992), step(0.5, code));
+  c = mix(c, vec3(0.992, 0.902, 0.541), step(1.5, code));
+  return c;
 }
 
 vec3 stars(vec2 p, float scale, float threshold, float radius, float t,
@@ -248,12 +248,8 @@ vec3 stars(vec2 p, float scale, float threshold, float radius, float t,
   return tint * (core + halo) * on * tw * (0.55 + 0.45 * h2);
 }
 
-void main() {
-  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
-  float aspect = uRes.x / max(1.0, uRes.y);
+vec3 skyColor(vec2 uv, float aspect, float t, float calm) {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-  float t = uTick / 60.0;
-  float calm = clamp(uCalm, 0.0, 1.0);
 
   // Deep ink-blue space, with broad cobalt, violet and teal veils.
   vec3 col = mix(vec3(0.0020, 0.0042, 0.014), vec3(0.0055, 0.0115, 0.034),
@@ -275,7 +271,7 @@ void main() {
   col += vec3(0.070, 0.105, 0.270) * lane * dust * 0.32;
   col += vec3(0.175, 0.055, 0.235) * lane * smoothstep(0.52, 0.83, n2) * 0.20;
 
-  // One huge, quiet, dim world far off in the lower right corner.
+  // One huge, quiet, dim banded world far off in the lower right corner.
   vec2 huge = p - vec2(0.86, 0.46);
   float hugeD = length(huge);
   float hugeMask = 1.0 - smoothstep(0.388, 0.40, hugeD);
@@ -285,7 +281,7 @@ void main() {
     vec3 hn = vec3(hq, hz);
     vec3 hL = normalize(vec3(-0.58, -0.64, 0.55));
     float hndl = max(dot(hn, hL), 0.0);
-    float hband = 0.5 + 0.5 * sin(hn.y * 12.0 + fbm(hq * 2.4 + vec2(4.3, 1.1)) * 2.6);
+    float hband = 0.5 + 0.5 * sin(hn.y * 12.0 + vnoise(hq * 4.4 + vec2(4.3, 1.1)) * 2.6);
     vec3 hcol = mix(vec3(0.010, 0.014, 0.030), vec3(0.034, 0.050, 0.098), hband * 0.72);
     hcol *= 0.10 + 0.55 * smoothstep(-0.12, 0.9, hndl);
     hcol += vec3(0.046, 0.072, 0.140) * pow(1.0 - hz, 3.4) * (0.22 + 0.78 * hndl) * 0.55;
@@ -315,438 +311,381 @@ void main() {
   col += stars(p + vec2(t * 0.00035, t * 0.00015), 62.0, 0.46, 0.023, t, vec2(2.0, 5.0), twinkle) * 0.78;
   col += stars(p + vec2(t * 0.00080, t * 0.00035), 30.0, 0.62, 0.030, t, vec2(13.0, 1.0), twinkle) * 0.96;
   col += stars(p + vec2(t * 0.00135, t * 0.00060), 13.0, 0.83, 0.036, t, vec2(1.0, 17.0), twinkle) * 1.30;
+  return col;
+}
 
+vec3 planetSurface(
+  float id, float sd, float size01, float t,
+  vec2 sp, vec2 csp, float lat, float lonX,
+  out float region, out vec3 emissive
+) {
+  float kind = mod(id, 9.0);
+  float f1 = fbm(sp * 1.55 + vec2(sd * 3.7, sd * 1.3));
+  float f2 = fbm(sp * 3.4 + vec2(sd * 11.3, sd * 4.1) + f1 * 0.7);
+  float fcl = fbm(csp * 3.2 + vec2(sd * 7.1, sd * 2.3));
+  float edge = voronoiEdge(sp * (3.2 + 0.8 * size01) + vec2(sd * 9.1, sd * 3.3));
+  vec2 crA = craterCell(sp * 3.1 + vec2(1.7, 4.4) + vec2(sd * 5.0), 0.72);
+  vec2 crB = craterCell(sp * 7.4 + vec2(4.4, 2.6) + vec2(sd * 9.0), 0.56);
+
+  float k0 = 1.0 - step(0.5, kind);
+  float k1 = step(0.5, kind) - step(1.5, kind);
+  float k2 = step(1.5, kind) - step(2.5, kind);
+  float k3 = step(2.5, kind) - step(3.5, kind);
+  float k4 = step(3.5, kind) - step(4.5, kind);
+  float k5 = step(4.5, kind) - step(5.5, kind);
+  float k6 = step(5.5, kind) - step(6.5, kind);
+  float k7 = step(6.5, kind) - step(7.5, kind);
+  float k8 = step(7.5, kind);
+
+  // 0 banded gas: wavy latitude bands and a great oval storm.
+  float gasY = lat * 4.8 + (f1 - 0.5) * 1.25 + (f2 - 0.5) * 1.5;
+  float gasB1 = 0.5 + 0.5 * sin(gasY * 5.2 + 0.4);
+  float gasB2 = 0.5 + 0.5 * sin(gasY * 9.7 + 1.9 + f1 * 2.6);
+  vec2 gs = vec2((lonX - 0.16) / 0.36, (lat + 0.04) / 0.17);
+  vec3 gasC = mix(vec3(0.16, 0.11, 0.35), vec3(0.55, 0.42, 0.76),
+                  smoothstep(0.32, 0.68, gasB1 * 0.62 + gasB2 * 0.38));
+  gasC = mix(gasC, vec3(0.94, 0.82, 0.88), smoothstep(0.60, 0.92, gasB2) * 0.50);
+  gasC = mix(gasC, vec3(0.68, 0.56, 0.86), 0.62 / (1.0 + dot(gs, gs) * 2.8));
+  gasC *= 0.86 + 0.28 * f2;
+
+  // 1 ocean and cloud: dark sea, island chains and white cloud bands.
+  float oceV = f1 * 0.74 + f2 * 0.26;
+  float oceLand = smoothstep(0.525, 0.575, oceV);
+  float oceCoast = smoothstep(0.495, 0.53, oceV) * (1.0 - oceLand);
+  vec3 oceC = mix(vec3(0.020, 0.115, 0.250), vec3(0.032, 0.205, 0.390),
+                  smoothstep(0.28, 0.72, f2));
+  vec3 oceGround = mix(vec3(0.09, 0.50, 0.56), vec3(0.20, 0.66, 0.58), f2);
+  oceC = mix(oceC, oceGround, oceLand);
+  oceC = mix(oceC, vec3(0.69, 0.74, 0.78), oceCoast * 0.35);
+  float oceCloud = smoothstep(0.50, 0.72, fcl + 0.22 * (f2 - 0.5));
+
+  // 2 cracked ice: bright plates split by a dark fracture web.
+  float iceCrack = 1.0 - smoothstep(0.018, 0.070, edge);
+  float iceHair = smoothstep(0.060, 0.085, edge) * (1.0 - smoothstep(0.085, 0.14, edge));
+  vec3 iceC = mix(vec3(0.60, 0.75, 0.82), vec3(0.78, 0.91, 0.97), smoothstep(0.25, 0.75, f1));
+  iceC = mix(iceC, vec3(0.97, 0.99, 1.0), smoothstep(0.46, 0.82, f2) * 0.65);
+  iceC = mix(iceC, vec3(0.055, 0.12, 0.19), iceCrack * 0.86);
+  iceC = mix(iceC, vec3(0.97, 0.99, 1.0), iceHair * 0.55);
+
+  // 3 dry canyon: strata, winding dark rifts with sunlit rims, mesas.
+  float canA = abs(f2 * 2.0 - 1.0);
+  float canRift = 1.0 - smoothstep(0.0, 0.075, canA);
+  float canRim = smoothstep(0.075, 0.12, canA) * (1.0 - smoothstep(0.13, 0.27, canA));
+  float canStrata = 0.5 + 0.5 * sin(lat * 24.0 + f1 * 5.2 + f2 * 2.6);
+  vec3 canC = mix(vec3(0.31, 0.12, 0.065), vec3(0.78, 0.44, 0.21),
+                  smoothstep(0.28, 0.72, f1 * 0.7 + f2 * 0.3));
+  canC = mix(canC, vec3(0.98, 0.83, 0.58), smoothstep(0.55, 0.95, canStrata) * 0.24);
+  canC = mix(canC, vec3(0.075, 0.030, 0.016), canRift * 0.92);
+  canC = mix(canC, vec3(0.98, 0.83, 0.58), canRim * 0.78);
+  canC = mix(canC, vec3(0.92, 0.52, 0.25),
+             smoothstep(0.66, 0.80, f2 * 0.6 + f1 * 0.4) * 0.30);
+  canC *= 0.84 + 0.32 * f2;
+
+  // 4 lava crust: basalt plates over a glowing molten web and lakes.
+  float lavPlates = smoothstep(0.040, 0.21, edge);
+  float lavCracks = 1.0 - lavPlates;
+  float lavLakes = smoothstep(0.60, 0.77, f1 * 0.7 + f2 * 0.3);
+  vec3 lavRock = mix(vec3(0.135, 0.085, 0.078), vec3(0.26, 0.17, 0.15), f2);
+  vec3 lavHot = mix(vec3(0.95, 0.39, 0.075), vec3(1.0, 0.88, 0.52),
+                    smoothstep(0.5, 0.9, lavLakes) * 0.38);
+  float lavGlow = clamp(lavCracks * 0.90 + lavLakes * 0.72, 0.0, 1.0);
+  vec3 lavC = mix(lavRock, lavHot, lavGlow);
+  emissive = k4 * lavHot *
+             (lavGlow * (0.78 + 0.22 * sin(t * 1.5 + sd * 9.0)) * 0.48);
+
+  // 5 ringed world: fine gold bands and one long-lived oval.
+  vec3 ringC = mix(vec3(0.25, 0.205, 0.105), vec3(0.73, 0.62, 0.36),
+                   smoothstep(0.22, 0.78, 0.5 + 0.5 * sin(lat * 12.0 + (f1 - 0.5) * 3.0 + 0.7)));
+  ringC = mix(ringC, vec3(0.97, 0.92, 0.74),
+              smoothstep(0.58, 0.92, 0.5 + 0.5 * sin(lat * 27.0 - (f1 - 0.5) * 2.2 + 2.3)) * 0.34);
+  vec2 ov = vec2(lonX - 0.26, (lat + 0.23) * 2.4);
+  ringC = mix(ringC, vec3(0.92, 0.87, 0.70), 0.45 / (1.0 + dot(ov, ov) * 6.0));
+  ringC *= 0.82 + 0.36 * f2;
+
+  // 6 moss and sea: branching continents, uplands, rivers, little haze.
+  float mossV = f1 * 0.74 + f2 * 0.26;
+  float mossLand = smoothstep(0.48, 0.53, mossV);
+  float mossHigh = smoothstep(0.58, 0.72, mossV);
+  float mossRiver = 1.0 - smoothstep(0.0, 0.055, abs(f1 * 2.0 - 1.0 + (f2 - 0.5) * 0.7));
+  vec3 mossC = mix(vec3(0.020, 0.088, 0.078), vec3(0.038, 0.166, 0.147),
+                   smoothstep(0.25, 0.70, f2));
+  vec3 mossLandC = mix(vec3(0.273, 0.499, 0.250), vec3(0.392, 0.717, 0.358), f2);
+  mossC = mix(mossC, mossLandC, mossLand);
+  mossC = mix(mossC, vec3(0.80, 0.88, 0.72), mossHigh * mossLand * 0.35);
+  mossC = mix(mossC, vec3(0.82, 0.90, 0.75), mossRiver * mossLand * 0.55);
+  float mossCloud = smoothstep(0.64, 0.84, fcl);
+
+  // 7 storm world: a planet-wide cyclone with a dark eye.
+  vec2 sv = vec2(lonX - 0.20, lat - 0.04);
+  float sr = length(sv) + 0.07;
+  float sa = atan(sv.y, sv.x);
+  float spiral = sin(sa * 2.5 + sr * 4.4 + (f1 - 0.5) * 3.0);
+  float stSwirl = smoothstep(0.26, 0.68, 0.5 + 0.36 * spiral + 0.32 * (f1 - 0.5));
+  vec3 stormC = mix(vec3(0.075, 0.115, 0.235), vec3(0.46, 0.58, 0.78), stSwirl);
+  stormC = mix(stormC, vec3(0.93, 0.97, 1.0),
+               smoothstep(0.52, 0.86, 0.5 + 0.5 * sin(sa * 2.0 - sr * 5.2 + 1.3)) * 0.70);
+  stormC = mix(stormC, vec3(0.82, 0.86, 0.90), 0.85 / (1.0 + sr * sr * 30.0));
+  stormC *= 0.80 + 0.36 * f1;
+
+  // 8 ash and dust: a cratered moon with dark maria and bright rims.
+  float ashRim = max(crA.x, crB.x * 0.78);
+  float ashBowl = max(crA.y, crB.y * 0.75);
+  float ashMaria = smoothstep(0.56, 0.78, f2 * 0.7 + f1 * 0.3);
+  vec3 ashC = mix(vec3(0.68, 0.62, 0.56), vec3(0.30, 0.26, 0.25),
+                  clamp(ashMaria * 0.78 + (f1 - 0.5) * 0.5, 0.0, 1.0));
+  ashC = mix(ashC, vec3(0.16, 0.14, 0.14), ashBowl * 0.82);
+  ashC = mix(ashC, vec3(0.96, 0.93, 0.87), ashRim * 0.86);
+  ashC *= 0.90 + 0.26 * f1;
+
+  vec3 albedo = k0 * gasC + k1 * oceC + k2 * iceC + k3 * canC + k4 * lavC +
+                k5 * ringC + k6 * mossC + k7 * stormC + k8 * ashC;
+  region = smoothstep(0.16, 0.52, dot(albedo, vec3(0.30, 0.59, 0.11)));
+  float cloudMask = k1 * oceCloud + k6 * mossCloud;
+  albedo = mix(albedo, vec3(0.93, 0.97, 1.0), cloudMask * (0.95 * k1 + 0.58 * k6));
+  return albedo;
+}
+
+void main() {
+  vec2 uv = vec2(gl_FragCoord.x / max(1.0, uRes.x),
+                 1.0 - gl_FragCoord.y / max(1.0, uRes.y));
+  float t = uTick / 60.0;
+  float calm = clamp(uCalm, 0.0, 1.0);
+  vec2 vc = uv - 0.5;
+  float vig = 1.0 - dot(vc, vc) * 0.42;
+
+  if (vSky > 0.5) {
+    float aspect = uRes.x / max(1.0, uRes.y);
+    vec3 col = skyColor(uv, aspect, t, calm);
+    vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+    col += uFlashCol * uFlash * (0.08 + 0.16 * exp(-dot(p, p) * 1.2));
+    col *= vig;
+    col += (hash21(uv * uRes + floor(t * 8.0)) - 0.5) * 0.008 * (1.0 - 0.6 * calm);
+    outColor = vec4(col, 1.0);
+    return;
+  }
+
+  vec2 d = vLocal;
+  float dist = length(d);
+  float R = vShape.x;
+  float id = vShape.y;
+  float sd = vShape.z;
+  float rawRadius = vShape.w;
+  float kind = mod(id, 9.0);
+  float size01 = clamp((rawRadius - 16.0) / 14.0, 0.0, 1.0);
+  float code = vOwner.x;
+  float prevCode = vOwner.y;
+  float strength = clamp(vOwner.z, 0.0, 1.0);
+  float fall = vOwner.w;
+  float oldEnv = vEnv.x;
+  float newEnv = vEnv.y;
+  float darkBeat = vEnv.z;
+  float isLast = vEnv.w;
+  float falling = step(0.0001, fall);
+  float attackVis = vTint.w;
+
+  float outD = max(0.0, dist - R);
+  float kd = max(0.0, 1.0 - outD * vHalo.x);
+  float h1 = max(0.0, 1.0 - outD * vHalo.y);
+  float h2 = max(0.0, 1.0 - outD * vHalo.z);
+  vec3 haloCol = vTint.rgb * (0.30 * h1 * h1 + 0.075 * h2);
   float aa = 1.45 * uCam.z / max(1.0, uRes.x);
-  vec2 world = uCam.xy + uv * uCam.zw;
-  vec3 L = normalize(vec3(-0.58, -0.64, 0.55));
-  vec3 sunTint = vec3(1.0, 0.94, 0.84);
-  vec3 neutralAir = vec3(0.34, 0.56, 0.88);
+  float mask = 1.0 - smoothstep(R - aa, R + aa, dist);
 
-  for (int i = 0; i < 12; i++) {
-    if (i >= uCount) break;
-    vec4 pl = uPlanets[i];
-    vec4 me = uMeta[i];
-    vec4 fl = uFall[i];
-    vec2 d = world - pl.xy;
-    float dist = length(d);
-    float R = pl.z;
-    float code = pl.w;
-    float prevCode = fl.y;
-    float fall = fl.x;
-    float isLast = fl.z;
-    float attack = clamp(fl.w, 0.0, 1.0);
-    float id = me.x;
-    float sd = me.w;
-    float kind = mod(id, 9.0);
-    float rawSize = me.y;
-    float size01 = clamp((rawSize - 16.0) / 14.0, 0.0, 1.0);
-    float strength = clamp(me.z, 0.0, 1.0);
+  vec3 body = vec3(0.0);
+  if (mask > 0.001) {
+    vec2 q = d / R;
+    float z = sqrt(max(0.0, 1.0 - dot(q, q)));
+    vec3 n = vec3(q, z);
+    vec3 L = normalize(vec3(-0.58, -0.64, 0.55));
+    vec3 sunTint = vec3(1.0, 0.94, 0.84);
 
-    bool falling = fall > 0.0001;
-    float oldEnv = falling ? 1.0 - smoothstep(0.04, 0.26, fall) : 1.0;
-    float newEnv = falling ? smoothstep(0.56, 0.96, fall) : 0.0;
-    float glowVis = falling ? oldEnv + newEnv : 1.0;
-    float darkBeat = falling
-      ? smoothstep(0.03, 0.16, fall) * (1.0 - smoothstep(0.40, 0.58, fall))
-      : 0.0;
+    // Every world spins on its own tilted axis; clouds turn at their own speed.
+    float hA = fract(sd * 7.31 + 0.17);
+    float hB = fract(sd * 13.77 + 0.53);
+    float hC = fract(sd * 23.19 + 0.87);
+    float dir = mix(-1.0, 1.0, step(0.5, hC));
+    float tilt = 0.28 + (hA - 0.5) * 1.10;
+    float spin = sd * 6.283 + t * (0.040 + 0.045 * hB) * dir;
+    float cloudSpin = spin + t * (0.055 + 0.050 * hA) * dir;
+    vec3 s = spinSphere(n, tilt, spin);
+    vec3 sc = spinSphere(n, tilt, cloudSpin);
+    vec3 ax = vec3(sin(tilt), cos(tilt), 0.0);
+    vec3 east = vec3(cos(tilt), -sin(tilt), 0.0);
+    float lat = dot(s, ax);
+    float lonX = dot(s, east);
+    vec2 sp = vec2(lonX, lat) + vec2(sd * 19.3, sd * 7.7);
+    vec2 csp = vec2(dot(sc, east), dot(sc, ax)) + vec2(sd * 11.1, sd * 5.3);
+    vec2 sph = vec2(atan(s.z, lonX), asin(clamp(lat, -1.0, 1.0))) +
+               vec2(sd * 19.3, sd * 7.7);
 
+    float region = 0.5;
+    vec3 emissive = vec3(0.0);
+    vec3 albedo = planetSurface(id, sd, size01, t, sp, csp, lat, lonX, region, emissive);
+    float k3 = step(3.5, kind) - step(4.5, kind);
+    float k1 = step(0.5, kind) - step(1.5, kind);
+    float k2 = step(1.5, kind) - step(2.5, kind);
+    float k7 = step(6.5, kind) - step(7.5, kind);
+    float specAmt = 0.26 + 0.54 * k1 + 0.60 * k2 - 0.06 * k3 - 0.16 * k7;
+
+    // A world under attack: dark scorch marks with embers that flare while
+    // hostile fleets are at the planet and cool to a dull glow afterwards.
+    float damage = 1.0 - strength;
+    if (damage > 0.01 && falling < 0.5) {
+      float sn = fbm(sp * 3.3 + vec2(sd * 5.0, 2.7));
+      float scorch = smoothstep(0.60, 0.74, sn) * smoothstep(0.04, 0.45, damage);
+      albedo = mix(albedo, albedo * vec3(0.20, 0.16, 0.14) + vec3(0.015, 0.010, 0.008),
+                   scorch * 0.78);
+      float emberEdge = 1.0 - smoothstep(0.0, 0.045, abs(sn - 0.60));
+      float emberPulse = mix(0.62 + 0.38 * sin(uTick * 0.33 + sd * 19.0 + sn * 19.0),
+                             0.85, calm);
+      float emberAmt = emberEdge * smoothstep(0.02, 0.35, damage) *
+                       (0.10 + 0.32 * attackVis) * emberPulse;
+      emissive += vec3(1.0, 0.44, 0.12) * emberAmt;
+    }
+
+    // One warm sun from the upper left, a soft terminator, cool ambient.
+    float ndl = max(dot(n, L), 0.0);
+    float daylight = smoothstep(-0.12, 0.92, ndl);
+    float lightAmt = 0.045 + 0.955 * daylight;
+    float night = 1.0 - smoothstep(-0.02, 0.55, ndl);
+    vec3 lit = albedo * (vec3(0.045, 0.062, 0.115) + sunTint * lightAmt * 1.04);
+    float tq = (ndl - 0.06) * 6.667;
+    float term = 1.0 / (1.0 + tq * tq);
+    lit += vec3(0.62, 0.30, 0.14) * term * 0.18;
+    vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+    float spec = pow(max(dot(n, H), 0.0), 30.0) * specAmt;
+    lit += sunTint * spec * 0.85;
+    lit *= mix(1.0, 0.42, darkBeat);
+    body = lit + emissive * mix(1.0, 0.42, darkBeat);
+
+    // Thin air at the rim, tinted and dimmed by the active owner.
+    vec3 airCol = vAir.rgb;
+    float rim = pow(1.0 - z, 2.7);
+    float rimLit = smoothstep(-0.22, 0.62, ndl);
+    body += airCol * rim * (0.16 + 0.78 * rimLit);
+    body += airCol * pow(1.0 - z, 4.5) * 0.14;
+
+    // Captured world: a sharp rim flare, never a white-out.
+    if (falling > 0.5) {
+      float rimFlash = (1.0 - smoothstep(0.0, 0.09, fall)) * step(0.0001, fall);
+      body += vec3(1.0, 0.92, 0.76) * rimFlash * rim * (0.9 * (1.0 - 0.78 * calm));
+    }
+
+    // Owner lights on the night side; bigger worlds carry more.
+    float cells = mix(4.2, 5.6, size01);
+    vec2 lq = sph * (cells * 0.637) + vec2(id * 1.37, id * 0.71);
+    vec2 lc = floor(lq);
+    vec2 lf = fract(lq) - 0.5;
+    float h1c = hash21(lc + vec2(2.3, 7.1));
+    float h2c = hash21(lc * 1.31 + vec2(4.1, id));
+    vec2 loff = (vec2(h1c, h2c) - 0.5) * 0.62;
+    float ldist = length(lf - loff);
+    float lcore = 1.0 - smoothstep(0.13, 0.27, ldist);
+    float lhalo = 0.75 / (1.0 + ldist * ldist * 16.0);
+    float density = mix(0.58, 0.36, size01);
+    float regionMask = 0.35 + 0.65 * smoothstep(0.12, 0.42, region);
+    float town = step(density, h1c) * regionMask * (lcore + lhalo);
+    vec2 fq = sph * (cells * 0.637 * 2.15) + vec2(id * 0.53, id * 1.19);
+    vec2 fc = floor(fq);
+    vec2 ff = fract(fq) - 0.5;
+    float fh = hash21(fc * 1.7 + vec2(2.9, 5.3));
+    float fdot = 1.0 - smoothstep(0.07, 0.17,
+                   length(ff - (vec2(fh, fract(fh * 7.3)) - 0.5) * 0.6));
+    float fine = step(0.50, fh) * regionMask * fdot * size01;
+    float lightsOn = 0.05 + 0.95 * night;
     vec3 occ = ownerColor(code);
-    vec3 prevOcc = ownerColor(prevCode);
-    vec3 glowCol = falling
-      ? (prevOcc * mix(0.42, 1.0, step(0.5, prevCode)) * oldEnv +
-         occ * mix(0.42, 1.0, step(0.5, code)) * newEnv)
-      : occ * mix(0.42, 1.0, step(0.5, code));
-    vec3 ringCol = falling ? (prevOcc * oldEnv + occ * newEnv) : occ;
-    vec3 ownerAirCol = falling
-      ? (ownerLight(prevCode) * step(0.5, prevCode) * oldEnv +
-         ownerLight(code) * step(0.5, code) * newEnv)
-      : ownerLight(code) * step(0.5, code);
-    float ownerAir = clamp(ownerAirCol.r + ownerAirCol.g + ownerAirCol.b, 0.0, 1.0);
-    float attackVis = attack * (falling ? 0.0 : 1.0);
-
-    // Calmer sky behind the world; then a quiet halo and owner haze.
-    float outD = max(0.0, dist - R);
-    float reach = mix(0.92, 1.28, size01);
-    if (outD < R * 4.5 + 10.0) {
-      col *= 1.0 - 0.46 * exp(-outD / (R * 0.80)) * smoothstep(-R, 0.0, -outD);
-      float halo = exp(-outD / (R * 0.40 * reach)) * 0.30 +
-                   exp(-outD / (R * 1.30 * reach)) * 0.09;
-      halo *= glowVis * (0.72 + 0.28 * strength);
-      col += glowCol * halo;
-
-      // Owner ring just outside the world: circle (side 0), hex nodes (side 1),
-      // dashed grey when neutral.
-      if (outD > 0.0) {
-        float ringBand = exp(-pow((outD - 3.6) / 1.55, 2.0));
-        float ang = atan(d.y, d.x);
-        float pattern = 1.0;
-        if (code < 0.5) {
-          pattern = step(0.46, fract(ang * 2.546479));
-        } else if (code > 1.5) {
-          pattern = 0.50 + 0.50 * pow(max(cos(ang * 6.0), 0.0), 5.0);
-        }
-        col += ringCol * ringBand * pattern * glowVis * (0.38 + 0.30 * strength);
-      }
+    vec3 lights = vec3(0.0);
+    float ringR = 0.0;
+    if (falling > 0.5) {
+      float oldOn = 1.0 - smoothstep(0.01, 0.13, fall);
+      float ringPhase = clamp((fall - 0.28) / 0.56, 0.0, 1.0);
+      ringR = ringPhase * 1.32;
+      float townR = length(q) + (h1c - 0.5) * 0.22 + (h2c - 0.5) * 0.10;
+      float newOn = smoothstep(townR - 0.05, townR + 0.12, ringR);
+      float oldOwn = step(0.5, prevCode);
+      float newOwn = step(0.5, code);
+      vec3 oldCol = ownerLight(prevCode);
+      vec3 newCol = ownerLight(code);
+      vec3 prevOcc = ownerColor(prevCode);
+      lights = (oldCol * 0.85 + prevOcc * 0.90) * oldOwn * town * oldOn
+             + (newCol * 0.85 + occ * 0.90) * newOwn * town * newOn
+             + newCol * newOwn * fine * newOn * 0.8;
+    } else {
+      float own = step(0.5, code);
+      lights = (ownerLight(code) * 0.85 + occ * 0.90) * town * own
+             + ownerLight(code) * fine * own * 0.8;
     }
+    body += lights * lightsOn * (1.55 + 0.65 * size01);
 
-    if (dist < R + 1.5 * aa) {
-      float mask = 1.0 - smoothstep(R - aa, R + aa, dist);
-      if (mask > 0.001) {
-        vec2 q = d / R;
-        float z = sqrt(max(0.0, 1.0 - dot(q, q)));
-        vec3 n = vec3(q, z);
-
-        // Every world spins on its own tilted axis; clouds turn at their own speed.
-        float hA = fract(sd * 7.31 + 0.17);
-        float hB = fract(sd * 13.77 + 0.53);
-        float hC = fract(sd * 23.19 + 0.87);
-        float dir = mix(-1.0, 1.0, step(0.5, hC));
-        float tilt = 0.28 + (hA - 0.5) * 1.10;
-        float spin = sd * 6.283 + t * (0.040 + 0.045 * hB) * dir;
-        float cloudSpin = spin + t * (0.055 + 0.050 * hA) * dir;
-        vec3 s = spinSphere(n, tilt, spin);
-        vec3 sc = spinSphere(n, tilt, cloudSpin);
-        vec3 ax = vec3(sin(tilt), cos(tilt), 0.0);
-        vec3 east = vec3(cos(tilt), -sin(tilt), 0.0);
-        float lat = dot(s, ax);
-        float lonX = dot(s, east);
-        vec2 sp = vec2(lonX, lat) + vec2(sd * 19.3, sd * 7.7);
-        vec2 csp = vec2(dot(sc, east), dot(sc, ax)) + vec2(sd * 11.1, sd * 5.3);
-
-        vec3 palA;
-        vec3 palB;
-        vec3 palC;
-        palette(kind, fract(sd * 7.9 + 0.13), palA, palB, palC);
-
-        vec3 albedo = palA;
-        vec3 emissive = vec3(0.0);
-        float region = 0.5;
-        float specPower = 30.0;
-        float specAmt = 0.3;
-
-        if (kind < 0.5) {
-          // Banded gas giant: wavy latitude bands and a slow great storm.
-          float warp = fbm(sp * 1.55 + vec2(3.7, 1.3)) - 0.5;
-          float warp2 = fbm(sp * 3.1 + vec2(11.3, 4.1)) - 0.5;
-          float yy = lat * 4.8 + warp * 1.25 + warp2 * 1.5;
-          float b1 = 0.5 + 0.5 * sin(yy * 5.2 + 0.4);
-          float b2 = 0.5 + 0.5 * sin(yy * 9.7 + 1.9 + warp * 2.6);
-          float bmix = smoothstep(0.32, 0.68, b1 * 0.62 + b2 * 0.38);
-          albedo = mix(palA, palB, bmix);
-          albedo = mix(albedo, palC, smoothstep(0.60, 0.92, b2) * 0.50);
-          vec2 sv = vec2((lonX - 0.16) / 0.36, (lat + 0.04) / 0.17);
-          float storm = exp(-dot(sv, sv) * 2.2);
-          albedo = mix(albedo, mix(palB, palC, 0.45) * 1.12, storm * 0.62);
-          albedo *= 0.86 + 0.28 * (warp2 + 0.5);
-          region = smoothstep(0.35, 0.68, fbm(sp * 2.2 + vec2(8.0, 2.0)));
-          specPower = 18.0;
-          specAmt = 0.16;
-        } else if (kind < 1.5) {
-          // Ocean and cloud: smooth dark sea, island chains, bright cloud bands.
-          float cont = fbm(sp * 1.55 + vec2(4.1, 9.3));
-          float det = fbm(sp * 3.4 + vec2(7.7, 2.1));
-          float landV = cont * 0.74 + det * 0.26;
-          float land = smoothstep(0.525, 0.575, landV);
-          float coast = smoothstep(0.495, 0.53, landV) * (1.0 - land);
-          vec3 ocean = mix(palA * 0.62, palA * 1.02, smoothstep(0.28, 0.72, det));
-          vec3 shore = mix(palC * 0.42, palC * 0.75, det);
-          vec3 ground = mix(shore, mix(palB * 0.62, palB * 1.05, det),
-                            smoothstep(0.18, 0.50, det));
-          albedo = mix(ocean, ground, land);
-          albedo = mix(albedo, palC * 0.85, coast * 0.35);
-          vec2 cp = vec2(csp.x * 1.25 + csp.y * 0.35, csp.y * 2.7 - csp.x * 0.25);
-          float cn = fbm(cp * 1.85 + vec2(3.3, 6.1));
-          float cdet = fbm(csp * 4.6 + vec2(1.7, 8.3));
-          float cl = smoothstep(0.52, 0.72, cn + 0.22 * (cdet - 0.5));
-          albedo = mix(albedo, vec3(0.93, 0.97, 1.0), cl * 0.86);
-          region = cont;
-          specPower = 42.0;
-          specAmt = 0.85;
-        } else if (kind < 2.5) {
-          // Cracked ice: bright plates split by a dark fracture web.
-          vec2 ip = sp * (3.0 + 0.9 * size01) + vec2(1.7, 4.2);
-          float edge = voronoiEdge(ip);
-          float crack = 1.0 - smoothstep(0.012, 0.058, edge);
-          float plates = fbm(sp * 2.6 + vec2(3.3, 7.1));
-          float snow = fbm(sp * 4.4 + vec2(2.2, 9.6));
-          albedo = mix(palB * 0.86, palB * 1.06, smoothstep(0.25, 0.75, plates));
-          albedo = mix(albedo, palC, smoothstep(0.46, 0.82, snow) * 0.68);
-          albedo = mix(albedo, palA * 0.42, crack * 0.84);
-          float hair = smoothstep(0.050, 0.072, edge) * (1.0 - smoothstep(0.072, 0.11, edge));
-          albedo = mix(albedo, palC, hair * 0.55);
-          region = smoothstep(0.3, 0.7, plates);
-          specPower = 56.0;
-          specAmt = 0.95;
-        } else if (kind < 3.5) {
-          // Dry canyon: strata, deep winding rifts with sunlit rims, mesas.
-          float base = fbm(sp * 2.2 + vec2(5.5, 1.7));
-          float det = fbm(sp * 5.2 + vec2(2.2, 8.8));
-          float strata = 0.5 + 0.5 * sin(lat * 24.0 + base * 5.2 + det * 1.6);
-          albedo = mix(palA, palB, smoothstep(0.28, 0.72, base * 0.7 + det * 0.3));
-          albedo = mix(albedo, palC, smoothstep(0.55, 0.95, strata) * 0.24);
-          float rn = fbm(sp * 1.9 + vec2(7.3, 1.9));
-          float rr = abs(rn * 2.0 - 1.0);
-          float rift = 1.0 - smoothstep(0.0, 0.075, rr);
-          float riftRim = smoothstep(0.075, 0.12, rr) * (1.0 - smoothstep(0.13, 0.27, rr));
-          albedo = mix(albedo, palA * 0.24, rift * 0.92);
-          albedo = mix(albedo, palC, riftRim * 0.78);
-          float mesa = smoothstep(0.66, 0.80, fbm(sp * 4.2 + vec2(1.4, 6.6)));
-          albedo = mix(albedo, palB * 1.18, mesa * 0.30);
-          albedo *= 0.84 + 0.32 * det;
-          region = smoothstep(0.32, 0.68, base) * (1.0 - rift);
-          specPower = 20.0;
-          specAmt = 0.18;
-        } else if (kind < 4.5) {
-          // Lava crust: basalt plates over a glowing molten web.
-          vec2 lp = sp * (3.1 + 0.7 * size01) + vec2(2.6, 8.4);
-          float edge = voronoiEdge(lp);
-          float plates = smoothstep(0.030, 0.175, edge);
-          float cracks = 1.0 - plates;
-          float rockN = fbm(sp * 3.9 + vec2(4.4, 2.2));
-          float lakes = smoothstep(0.63, 0.78, fbm(sp * 1.8 + vec2(12.1, 3.6)));
-          float pulse = 0.78 + 0.22 * sin(t * 1.5 + sd * 9.0 + edge * 9.0);
-          vec3 rock = mix(palA * 0.62, palA * 1.08, rockN);
-          vec3 hot = mix(palB, palC, smoothstep(0.5, 0.9, lakes) * 0.55);
-          albedo = mix(rock, hot, clamp(cracks * 0.92 + lakes * 0.80, 0.0, 1.0));
-          float glowAmt = clamp(cracks * 0.85 + lakes * 0.85, 0.0, 1.2) * pulse;
-          emissive += hot * glowAmt * 0.42;
-          region = plates * (1.0 - lakes);
-          specPower = 26.0;
-          specAmt = 0.32;
-        } else if (kind < 5.5) {
-          // Ringed world: fine gold bands and one long-lived oval.
-          float warp = fbm(sp * 1.6 + vec2(3.1, 6.4)) - 0.5;
-          float bands = 0.5 + 0.5 * sin(lat * 12.0 + warp * 3.0 + 0.7);
-          float bands2 = 0.5 + 0.5 * sin(lat * 27.0 - warp * 2.2 + 2.3);
-          float det = fbm(sp * 3.6 + vec2(9.2, 1.8));
-          albedo = mix(palA, palB, smoothstep(0.22, 0.78, bands));
-          albedo = mix(albedo, palC, smoothstep(0.58, 0.92, bands2) * 0.34);
-          vec2 ov = vec2(lonX - 0.26, (lat + 0.23) * 2.4);
-          albedo = mix(albedo, palC * 0.95, exp(-dot(ov, ov) * 5.0) * 0.45);
-          albedo *= 0.82 + 0.36 * det;
-          region = 0.30 + 0.40 * bands;
-          specPower = 24.0;
-          specAmt = 0.22;
-        } else if (kind < 6.5) {
-          // Moss and sea: branching continents, uplands, rivers, little haze.
-          float f1 = fbm(sp * 1.7 + vec2(3.7, 6.1));
-          float f2 = fbm(sp * 4.2 + vec2(2.5, 8.4));
-          float landV = f1 * 0.74 + f2 * 0.26;
-          float land = smoothstep(0.48, 0.53, landV);
-          float high = smoothstep(0.58, 0.72, landV);
-          float riverBase = fbm(sp * 2.7 + vec2(7.7, 1.1));
-          float river = 1.0 - smoothstep(0.0, 0.045, abs(riverBase * 2.0 - 1.0));
-          vec3 sea = mix(palA * 0.50, palA * 0.95, smoothstep(0.25, 0.70, f2));
-          vec3 meadow = mix(palB * 0.78, palB * 1.12, smoothstep(0.25, 0.70, f2));
-          vec3 upland = mix(meadow, palC * 0.62, high * 0.55);
-          albedo = mix(sea, upland, land);
-          albedo = mix(albedo, palC * 0.95, river * land * 0.55);
-          float cl = smoothstep(0.66, 0.86, fbm(csp * 3.2 + vec2(4.4, 2.2)));
-          albedo = mix(albedo, vec3(0.94, 0.98, 0.96), cl * 0.32);
-          region = land * (1.0 - high * 0.35);
-          specPower = 30.0;
-          specAmt = 0.45;
-        } else if (kind < 7.5) {
-          // Storm world: spiral cloud bands and a dark eye.
-          vec2 v1 = sp - vec2(-0.20, 0.04);
-          vec2 v2 = sp - vec2(0.36, -0.26);
-          float r1 = length(v1) + 0.07;
-          float a1 = atan(v1.y, v1.x);
-          float r2 = length(v2) + 0.07;
-          float a2 = atan(v2.y, v2.x);
-          float spiral1 = sin(a1 * 2.5 + log(r1) * 4.4 - t * 0.42);
-          float spiral2 = sin(a2 * 2.0 - log(r2) * 5.2 + 1.3 + t * 0.28);
-          float flow = fbm(sp * 2.4 + vec2(4.2, 7.6) + 0.55 * vec2(spiral1, spiral2));
-          float swirl = smoothstep(0.32, 0.74, 0.5 + 0.34 * spiral1 + 0.22 * spiral2 + 0.34 * (flow - 0.5));
-          albedo = mix(palA * 0.82, palB, swirl);
-          albedo = mix(albedo, palC, smoothstep(0.58, 0.90, 0.5 + 0.5 * spiral2) * 0.56);
-          float eye = exp(-r1 * r1 * 38.0);
-          albedo = mix(albedo, palC * 0.75, eye * 0.78);
-          albedo *= 0.76 + 0.40 * flow;
-          region = 0.25 + 0.50 * flow;
-          specPower = 20.0;
-          specAmt = 0.20;
-        } else {
-          // Ash and dust: cratered moon with dark maria and bright rims.
-          float base = fbm(sp * 2.4 + vec2(3.9, 6.7));
-          float maria = smoothstep(0.53, 0.72, fbm(sp * 1.35 + vec2(9.0, 2.4)));
-          vec2 c1 = craterLayer(sp * 3.1 + vec2(1.7, 4.4), 0.72);
-          vec2 c2 = craterLayer(sp * 7.4 + vec2(4.4, 2.6), 0.56);
-          float rim = max(c1.x, c2.x * 0.78);
-          float bowl = max(c1.y, c2.y * 0.75);
-          albedo = mix(palB, palA, clamp(maria * 0.85 + base * 0.30, 0.0, 1.0));
-          albedo = mix(albedo, palA * 0.42, bowl * 0.78);
-          albedo = mix(albedo, palC, rim * 0.82);
-          albedo *= 0.84 + 0.30 * fbm(sp * 8.6 + vec2(2.2, 7.7));
-          region = 0.35 + 0.40 * base;
-          specPower = 16.0;
-          specAmt = 0.12;
-        }
-
-        // A world under attack: dark scorch marks with embers that flare while
-        // hostile fleets are at the planet and cool to a dull glow afterwards.
-        float damage = 1.0 - strength;
-        if (damage > 0.01 && !falling) {
-          float sn = fbm(sp * 3.3 + vec2(sd * 5.0, 2.7));
-          float scorch = smoothstep(0.60, 0.74, sn) * smoothstep(0.04, 0.45, damage);
-          albedo = mix(albedo, albedo * vec3(0.20, 0.16, 0.14) + vec3(0.015, 0.010, 0.008),
-                       scorch * 0.78);
-          float emberEdge = 1.0 - smoothstep(0.0, 0.045, abs(sn - 0.60));
-          float emberPulse = mix(0.62 + 0.38 * sin(uTick * 0.33 + sd * 19.0 + sn * 19.0),
-                                 0.85, calm);
-          float emberAmt = emberEdge * smoothstep(0.02, 0.35, damage) *
-                           (0.10 + 0.32 * attackVis) * emberPulse;
-          emissive += vec3(1.0, 0.44, 0.12) * emberAmt;
-        }
-
-        // One warm sun from the upper left, a soft terminator, cool ambient.
-        float ndl = max(dot(n, L), 0.0);
-        float daylight = smoothstep(-0.12, 0.92, ndl);
-        float lightAmt = 0.045 + 0.955 * pow(daylight, 0.95);
-        float night = 1.0 - smoothstep(-0.02, 0.55, ndl);
-        vec3 lit = albedo * (vec3(0.045, 0.062, 0.115) + sunTint * lightAmt * 1.04);
-        float term = exp(-pow((ndl - 0.06) / 0.15, 2.0));
-        lit += vec3(0.62, 0.30, 0.14) * term * 0.18;
-        vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
-        float spec = pow(max(dot(n, H), 0.0), max(8.0, specPower)) * specAmt;
-        lit += sunTint * spec * 0.85;
-        lit *= mix(1.0, 0.42, darkBeat);
-        vec3 body = lit + emissive * mix(1.0, 0.42, darkBeat);
-
-        // Thin air at the rim, tinted by the active owner.
-        vec3 airCol = mix(neutralAir, ownerAirCol, 0.55 * ownerAir);
-        airCol *= mix(1.0, 0.30, darkBeat);
-        float rim = pow(1.0 - z, 2.7);
-        float rimLit = smoothstep(-0.22, 0.62, ndl);
-        body += airCol * rim * (0.16 + 0.78 * rimLit);
-        body += airCol * pow(1.0 - z, 4.5) * 0.14;
-
-        // Captured world: a sharp rim flare, never a white-out.
-        if (falling) {
-          float rimFlash = (1.0 - smoothstep(0.0, 0.09, fall)) * step(0.0001, fall);
-          body += vec3(1.0, 0.92, 0.76) * rimFlash * rim * (0.9 * (1.0 - 0.78 * calm));
-        }
-
-        // Owner lights on the night side; bigger worlds carry more.
-        float cells = mix(5.0, 7.4, size01);
-        vec2 lq = sp * cells + vec2(id * 1.37, id * 0.71);
-        vec2 lc = floor(lq);
-        vec2 lf = fract(lq) - 0.5;
-        float h1 = hash21(lc + vec2(2.3, 7.1));
-        float h2 = hash21(lc * 1.31 + vec2(4.1, id));
-        vec2 loff = (vec2(h1, h2) - 0.5) * 0.62;
-        float ldist = length(lf - loff);
-        float lcore = 1.0 - smoothstep(0.085, 0.185, ldist);
-        float lhalo = exp(-ldist * ldist * 20.0) * 0.62;
-        float density = mix(0.74, 0.46, size01);
-        float regionMask = smoothstep(0.20, 0.48, region);
-        float town = step(density, h1) * regionMask * (lcore + lhalo);
-        vec2 fq = sp * cells * 2.15 + vec2(id * 0.53, id * 1.19);
-        vec2 fc = floor(fq);
-        vec2 ff = fract(fq) - 0.5;
-        float fh = hash21(fc * 1.7 + vec2(2.9, 5.3));
-        float fdot = 1.0 - smoothstep(0.055, 0.15,
-                       length(ff - (vec2(fh, fract(fh * 7.3)) - 0.5) * 0.6));
-        float fine = step(0.48, fh) * regionMask * fdot * size01;
-        float lightsOn = 0.05 + 0.95 * night;
-        vec3 lights = vec3(0.0);
-        float ringR = 0.0;
-        if (falling) {
-          float oldOn = 1.0 - smoothstep(0.02, 0.20, fall);
-          float ringPhase = clamp((fall - 0.28) / 0.56, 0.0, 1.0);
-          ringR = ringPhase * 1.32;
-          float townR = length(q) + (h1 - 0.5) * 0.22 + (h2 - 0.5) * 0.10;
-          float newOn = smoothstep(townR - 0.05, townR + 0.12, ringR);
-          float oldOwn = step(0.5, prevCode);
-          float newOwn = step(0.5, code);
-          vec3 oldCol = ownerLight(prevCode);
-          vec3 newCol = ownerLight(code);
-          lights = (oldCol * 0.85 + ownerColor(prevCode) * 0.90) * oldOwn * town * oldOn
-                 + (newCol * 0.85 + ownerColor(code) * 0.90) * newOwn * town * newOn
-                 + newCol * newOwn * fine * newOn * 0.8;
-        } else {
-          float own = step(0.5, code);
-          lights = (ownerLight(code) * 0.85 + ownerColor(code) * 0.90) * town * own
-                 + ownerLight(code) * fine * own * 0.8;
-        }
-        body += lights * lightsOn * (1.25 + 0.55 * size01);
-
-        // A ring of light races across the face as the world changes hands.
-        if (falling) {
-          float ringPhase = clamp((fall - 0.28) / 0.56, 0.0, 1.0);
-          if (ringPhase > 0.0) {
-            float wob = 0.045 * (fbm(sp * 5.0 + vec2(sd * 3.0, 1.7)) - 0.5);
-            float rd = abs(length(q) - ringR + wob);
-            float band = 1.0 - smoothstep(0.0, 0.075 + 0.02 * ringPhase, rd);
-            float glow = exp(-rd * rd * 240.0) * 0.55;
-            float env = smoothstep(0.0, 0.10, ringPhase) *
-                        (1.0 - smoothstep(0.86, 1.0, ringPhase));
-            vec3 ringC = mix(vec3(1.0, 0.95, 0.82), occ, 0.45);
-            body += ringC * (band * 1.55 + glow) * env * (isLast > 0.5 ? 1.45 : 1.0);
-            float ignition = (1.0 - smoothstep(0.0, 0.22, ringPhase)) *
-                             exp(-dot(q, q) * 16.0) * 1.1;
-            body += ringC * ignition;
-          }
-        }
-
-        col = mix(col, body, mask);
+    // A ring of light races across the face as the world changes hands.
+    if (falling > 0.5) {
+      float ringPhase = clamp((fall - 0.28) / 0.56, 0.0, 1.0);
+      if (ringPhase > 0.0) {
+        float wob = 0.070 * (fbm(sp * 5.0 + vec2(sd * 3.0, 1.7)) - 0.5);
+        float rd = abs(length(q) - ringR + wob);
+        float band = 1.0 - smoothstep(0.0, 0.050 + 0.016 * ringPhase, rd);
+        float glow = 0.50 / (1.0 + rd * rd * 220.0);
+        float env = smoothstep(0.0, 0.10, ringPhase) *
+                    (1.0 - smoothstep(0.86, 1.0, ringPhase));
+        vec3 ringGlowC = mix(vec3(1.0, 0.95, 0.82), occ, 0.55);
+        body += ringGlowC * (band * 1.45 + glow) * env * (isLast > 0.5 ? 1.25 : 1.0);
+        float ignition = (1.0 - smoothstep(0.0, 0.22, ringPhase)) *
+                         (1.1 / (1.0 + dot(q, q) * 18.0));
+        body += ringGlowC * ignition;
       }
-    }
-
-    // The ringed world's wide tilted ring: far half behind the globe, near
-    // half crossing in front of it.
-    if (kind > 4.5 && kind < 5.5 && dist < R * 2.45 + 2.0 * aa) {
-      float tiltR = 0.44;
-      float cr = cos(tiltR);
-      float sr = sin(tiltR);
-      vec2 rq = vec2(d.x * cr + d.y * sr, -d.x * sr + d.y * cr) / R;
-      float rr = length(vec2(rq.x, rq.y / 0.30));
-      float bandMask = smoothstep(1.30, 1.38, rr) * (1.0 - smoothstep(2.18, 2.28, rr));
-      if (bandMask > 0.001) {
-        float t01 = clamp((rr - 1.30) / 0.98, 0.0, 1.0);
-        float fine = 0.58 + 0.42 * sin(t01 * 42.0 + sd * 17.0);
-        float gap = smoothstep(0.42, 0.47, t01) * (1.0 - smoothstep(0.52, 0.58, t01));
-        float seam = 1.0 - smoothstep(0.0, 0.025, abs(t01 - 0.74));
-        float alpha = bandMask * (1.0 - gap * 0.88) * fine * (1.0 - seam * 0.6);
-        float lit = 0.55 + 0.45 * clamp(0.5 - rq.x * 0.45 - rq.y * 0.5, 0.0, 1.0);
-        float inside = 1.0 - smoothstep(R - aa, R + aa, dist);
-        float nearSide = step(0.0, rq.y);
-        float vis = mix(1.0, nearSide, inside);
-        vec3 ringC = mix(vec3(0.70, 0.62, 0.38),
-                         vec3(0.97, 0.92, 0.76),
-                         0.5 + 0.35 * sin(t01 * 19.0 + sd * 9.0));
-        ringC *= mix(1.0, 0.30, darkBeat);
-        col += ringC * alpha * lit * 0.62 * vis;
-      }
-    }
-
-    // Air flares where an attacked world is hit, from the real state.
-    if (attackVis > 0.001) {
-      float ang = atan(d.y, d.x);
-      float phase = mix(floor(uTick / 13.0 + sd * 11.0), 1.0, calm);
-      float ang1 = hash21(vec2(id * 3.7, phase)) * 6.283185;
-      float ang2 = hash21(vec2(id * 5.1, phase + 3.0)) * 6.283185;
-      float pulse = mix(0.62 + 0.38 * sin(uTick * 0.9 + sd * 40.0), 1.0, calm);
-      float d1 = atan(sin(ang - ang1), cos(ang - ang1));
-      float d2 = atan(sin(ang - ang2), cos(ang - ang2));
-      float f1 = exp(-d1 * d1 * 26.0);
-      float f2 = exp(-d2 * d2 * 46.0);
-      float rimBand = exp(-pow((dist - R * 1.02) / (R * 0.11), 2.0));
-      float lick = exp(-pow((dist - R * 1.13) / (R * 0.22), 2.0));
-      vec3 hitCol = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.48, 0.18), 0.45);
-      col += hitCol * (f1 + 0.62 * f2) * rimBand * attackVis * pulse * 1.25;
-      col += mix(hitCol, occ, 0.35) * (f1 + 0.40 * f2) * lick * attackVis * pulse * 0.50;
     }
   }
 
-  // A captured world washes the sky with a brief warm pulse (calm: none).
-  col += uFlashCol * uFlash * (0.08 + 0.16 * exp(-dot(p, p) * 1.2));
+  vec3 premul = haloCol * (1.0 - mask) + body * mask;
+  float alphaOut = 1.0 - (1.0 - mask) * (1.0 - 0.46 * kd * kd);
 
-  // Gentle vignette, and a breath of film grain so dark gradients stay alive.
-  vec2 vc = uv - 0.5;
-  col *= 1.0 - dot(vc, vc) * 0.42;
-  col += (hash21(uv * uRes + floor(t * 8.0)) - 0.5) * 0.008 * (1.0 - 0.6 * calm);
-  outColor = vec4(col, 1.0);
+  // The ringed world's wide tilted ring: far half behind the globe, near
+  // half crossing in front of it.
+  if (kind > 4.5 && kind < 5.5 && dist < R * 2.45 + 2.0 * aa) {
+    float tiltR = 0.44;
+    float cr = cos(tiltR);
+    float sr = sin(tiltR);
+    vec2 rq = vec2(d.x * cr + d.y * sr, -d.x * sr + d.y * cr) / R;
+    float rr = length(vec2(rq.x, rq.y / 0.30));
+    float bandMask = smoothstep(1.30, 1.38, rr) * (1.0 - smoothstep(2.18, 2.28, rr));
+    if (bandMask > 0.001) {
+      float t01 = clamp((rr - 1.30) / 0.98, 0.0, 1.0);
+      float fine = 0.58 + 0.42 * sin(t01 * 42.0 + sd * 17.0);
+      float gap = smoothstep(0.42, 0.47, t01) * (1.0 - smoothstep(0.52, 0.58, t01));
+      float seam = 1.0 - smoothstep(0.0, 0.025, abs(t01 - 0.74));
+      float alpha = bandMask * (1.0 - gap * 0.88) * fine * (1.0 - seam * 0.6);
+      float lit = 0.55 + 0.45 * clamp(0.5 - rq.x * 0.45 - rq.y * 0.5, 0.0, 1.0);
+      float inside = 1.0 - smoothstep(R - aa, R + aa, dist);
+      float nearSide = step(0.0, rq.y);
+      float vis = mix(1.0, nearSide, inside);
+      vec3 ringTone = mix(vec3(0.70, 0.62, 0.38),
+                          vec3(0.97, 0.92, 0.76),
+                          0.5 + 0.35 * sin(t01 * 19.0 + sd * 9.0));
+      ringTone *= mix(1.0, 0.30, darkBeat);
+      premul += ringTone * alpha * lit * 0.62 * vis;
+    }
+  }
+
+  // Air flares where an attacked world is hit, from the real state.
+  if (dist < R * 1.45 + 2.0 * aa && attackVis > 0.001) {
+    float ang = atan(d.y, d.x);
+    float phase = mix(floor(uTick / 13.0 + sd * 11.0), 1.0, calm);
+    float ang1 = hash21(vec2(id * 3.7, phase)) * 6.283185;
+    float ang2 = hash21(vec2(id * 5.1, phase + 3.0)) * 6.283185;
+    float pulse = mix(0.62 + 0.38 * sin(uTick * 0.9 + sd * 40.0), 1.0, calm);
+    float dA = atan(sin(ang - ang1), cos(ang - ang1));
+    float dB = atan(sin(ang - ang2), cos(ang - ang2));
+    float fA = exp(-dA * dA * 26.0);
+    float fB = exp(-dB * dB * 46.0);
+    float rimBand = exp(-pow((dist - R * 1.02) / (R * 0.11), 2.0));
+    float lick = exp(-pow((dist - R * 1.13) / (R * 0.22), 2.0));
+    vec3 hitCol = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.48, 0.18), 0.45);
+    premul += hitCol * (fA + 0.62 * fB) * rimBand * attackVis * pulse * 1.25;
+    premul += mix(hitCol, vAir.rgb, 0.35) * (fA + 0.40 * fB) * lick * attackVis * pulse * 0.50;
+  }
+
+  premul *= vig;
+  outColor = vec4(premul, alphaOut);
 }`;
 
 const FX_VS = `#version 300 es
@@ -858,6 +797,18 @@ function hash(seed, i) {
   let x = ((seed >>> 0) * 374761393 + Math.imul(i + 1, 668265263) + 0x9e3779b9) >>> 0;
   x = Math.imul(x ^ (x >>> 13), 1274126177) >>> 0;
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+function scaleRgb(c, k) {
+  return [c[0] * k, c[1] * k, c[2] * k];
+}
+
+function addRgb(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+function mixRgb(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
 function boardScale(state) {
@@ -1009,9 +960,8 @@ export function createCamera() {
         this.introCancelled = true;
         this.endCancelled = true;
       }
-      const stillMotion = still;
 
-      if (!this.endCancelled && !stillMotion && state && winner(state)) {
+      if (!this.endCancelled && !still && state && winner(state)) {
         if (!this.end) {
           const latest = latestCapture(state, flight, safeTick, null);
           if (latest) {
@@ -1134,10 +1084,13 @@ export function createWorlds(gl) {
     flash: gl.getUniformLocation(bg, 'uFlash'),
     flashCol: gl.getUniformLocation(bg, 'uFlashCol'),
     calm: gl.getUniformLocation(bg, 'uCalm'),
-    count: gl.getUniformLocation(bg, 'uCount'),
     planets: gl.getUniformLocation(bg, 'uPlanets[0]'),
     meta: gl.getUniformLocation(bg, 'uMeta[0]'),
     fall: gl.getUniformLocation(bg, 'uFall[0]'),
+    env: gl.getUniformLocation(bg, 'uEnv[0]'),
+    tint: gl.getUniformLocation(bg, 'uTint[0]'),
+    halo: gl.getUniformLocation(bg, 'uHalo[0]'),
+    air: gl.getUniformLocation(bg, 'uAir[0]'),
   };
   const fxU = { cam: gl.getUniformLocation(fx, 'uCam') };
 
@@ -1172,6 +1125,10 @@ export function createWorlds(gl) {
     const pdata = new Float32Array(MAX_PLANETS * 4);
     const mdata = new Float32Array(MAX_PLANETS * 4);
     const fdata = new Float32Array(MAX_PLANETS * 4);
+    const edata = new Float32Array(MAX_PLANETS * 4);
+    const tdata = new Float32Array(MAX_PLANETS * 4);
+    const hdata = new Float32Array(MAX_PLANETS * 4);
+    const adata = new Float32Array(MAX_PLANETS * 4);
     const captures = captureEvents(state, flight);
     const scale = boardScale(state);
     const seedBase = Number.isFinite(state.seed) ? state.seed >>> 0 : 1;
@@ -1196,22 +1153,70 @@ export function createWorlds(gl) {
         hostiles += fleet.count;
       }
       const attack = hostiles > 0 ? clamp(0.35 + hostiles / 14, 0.35, 1) : 0;
+      const code = ownerCode(planet.owner);
+
+      const latest = latestCapture(state, flight, tick, planet.id);
+      const fall = latest ? clamp(latest.age / latest.duration, 0, 1) : 0;
+      const prevCode = latest ? ownerCode(latest.event.previousOwner) : code;
+      const falling = fall > 0.0001;
+      const oldEnv = falling ? 1 - smoothstep(0.04, 0.26, fall) : 1;
+      const newEnv = falling ? smoothstep(0.56, 0.96, fall) : 0;
+      const glowVis = falling ? oldEnv + newEnv : 1;
+      const darkBeat = falling
+        ? smoothstep(0.03, 0.16, fall) * (1 - smoothstep(0.40, 0.58, fall))
+        : 0;
+      const occ = colorForOwner(planet.owner);
+      const prevOwner = latest ? latest.event.previousOwner : planet.owner;
+      const prevOcc = colorForOwner(prevOwner);
+      const owned = planet.owner === 0 || planet.owner === 1;
+      const prevOwnFlag = prevCode === 1 || prevCode === 2;
+      const occStrength = owned ? 1 : 0.42;
+      const prevStrength = prevOwnFlag ? 1 : 0.42;
+      const glowCol = falling
+        ? addRgb(scaleRgb(prevOcc, prevStrength * oldEnv), scaleRgb(occ, occStrength * newEnv))
+        : scaleRgb(occ, occStrength);
+      const haloScale = glowVis * (0.72 + 0.28 * strength);
+      const curLight = lightForOwner(planet.owner);
+      const prevLight = lightForOwner(prevOwner);
+      const ownerAirCol = falling
+        ? addRgb(scaleRgb(prevLight, (prevOwnFlag ? 1 : 0) * oldEnv),
+                 scaleRgb(curLight, (owned ? 1 : 0) * newEnv))
+        : scaleRgb(curLight, owned ? 1 : 0);
+      const ownerAir = clamp(ownerAirCol[0] + ownerAirCol[1] + ownerAirCol[2], 0, 1);
+      const airCol = scaleRgb(mixRgb(NEUTRAL_AIR, ownerAirCol, 0.55 * ownerAir),
+                              1 - 0.70 * darkBeat);
+
+      const size01 = clamp((planet.radius - 16) / 14, 0, 1);
+      const reach = 0.92 + 0.36 * size01;
+
       pdata[i * 4] = center.x;
       pdata[i * 4 + 1] = center.y;
       pdata[i * 4 + 2] = radius;
-      pdata[i * 4 + 3] = ownerCode(planet.owner);
+      pdata[i * 4 + 3] = code;
       mdata[i * 4] = planet.id;
       mdata[i * 4 + 1] = planet.radius;
       mdata[i * 4 + 2] = strength;
       mdata[i * 4 + 3] = hash(seedBase, planet.id * 31 + 5);
-
-      const latest = latestCapture(state, flight, tick, planet.id);
-      if (latest) {
-        fdata[i * 4] = clamp(latest.age / latest.duration, 0, 1);
-        fdata[i * 4 + 1] = ownerCode(latest.event.previousOwner);
-        fdata[i * 4 + 2] = latest.last ? 1 : 0;
-      }
+      fdata[i * 4] = fall;
+      fdata[i * 4 + 1] = prevCode;
+      fdata[i * 4 + 2] = latest && latest.last ? 1 : 0;
       fdata[i * 4 + 3] = attack;
+      edata[i * 4] = oldEnv;
+      edata[i * 4 + 1] = newEnv;
+      edata[i * 4 + 2] = darkBeat;
+      edata[i * 4 + 3] = falling ? 1 : 0;
+      tdata[i * 4] = glowCol[0] * haloScale;
+      tdata[i * 4 + 1] = glowCol[1] * haloScale;
+      tdata[i * 4 + 2] = glowCol[2] * haloScale;
+      tdata[i * 4 + 3] = falling ? 0 : attack;
+      hdata[i * 4] = 1 / (radius * 0.95);
+      hdata[i * 4 + 1] = 1 / (radius * 1.15 * reach);
+      hdata[i * 4 + 2] = 1 / (radius * 1.95 * reach);
+      hdata[i * 4 + 3] = 0;
+      adata[i * 4] = airCol[0];
+      adata[i * 4 + 1] = airCol[1];
+      adata[i * 4 + 2] = airCol[2];
+      adata[i * 4 + 3] = falling ? 0 : attack;
 
       if (!frame.reducedMotion) {
         for (const event of captures) {
@@ -1226,7 +1231,7 @@ export function createWorlds(gl) {
         }
       }
     }
-    return { planets, pdata, mdata, fdata, flash, flashCol };
+    return { planets, pdata, mdata, fdata, edata, tdata, hdata, adata, flash, flashCol };
   }
 
   function draw(frame) {
@@ -1236,7 +1241,9 @@ export function createWorlds(gl) {
     gl.viewport(0, 0, frame.width, frame.height);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
-    gl.disable(gl.BLEND);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(bg);
     gl.uniform2f(bgU.res, frame.width, frame.height);
     gl.uniform4f(bgU.cam, camera.x, camera.y, camera.width, camera.height);
@@ -1244,13 +1251,17 @@ export function createWorlds(gl) {
     gl.uniform1f(bgU.flash, u.flash);
     gl.uniform3f(bgU.flashCol, u.flashCol[0], u.flashCol[1], u.flashCol[2]);
     gl.uniform1f(bgU.calm, frame.reducedMotion ? 1 : 0);
-    gl.uniform1i(bgU.count, u.planets);
     gl.uniform4fv(bgU.planets, u.pdata);
     gl.uniform4fv(bgU.meta, u.mdata);
     gl.uniform4fv(bgU.fall, u.fdata);
+    gl.uniform4fv(bgU.env, u.edata);
+    gl.uniform4fv(bgU.tint, u.tdata);
+    gl.uniform4fv(bgU.halo, u.hdata);
+    gl.uniform4fv(bgU.air, u.adata);
     gl.bindVertexArray(bgVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1 + u.planets);
     gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
   }
 
   function buildFallFx(frame) {
@@ -1270,8 +1281,6 @@ export function createWorlds(gl) {
       const age = tick - event.tick;
       if (age < 0 || age > duration) continue;
       const f = clamp(age / duration, 0, 1);
-      // R is already in screen pixels; big only lets the last world's wave
-      // spread a little further.
       const big = last ? 1.42 : 1;
       const R = planet.radius * scale * PLANET_DRAW_SCALE * screenScale;
       const c = worldToCanvas(state, planet.x, planet.y);
@@ -1292,11 +1301,11 @@ export function createWorlds(gl) {
       if (f < 0.17) {
         const k = f / 0.17;
         const snap = 1 - Math.pow(1 - k, 2.4);
-        const rr = R * (0.30 + 0.85 * snap) * big;
+        const rr = R * (0.60 + 0.78 * snap) * big;
         writeFx(
           x, y, rr / 0.78, rr / 0.78, 0, 2, white,
-          0.52 * (1 - k) * (1 - k) * calmFlash,
-          0.055, f * 9.0,
+          0.46 * (1 - k) * (1 - k) * calmFlash,
+          0.050, f * 9.0,
         );
       }
 
