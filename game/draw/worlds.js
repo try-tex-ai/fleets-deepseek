@@ -623,12 +623,12 @@ void main() {
       if (ringPhase > 0.0) {
         float wob = 0.070 * (fbm(sp * 5.0 + vec2(sd * 3.0, 1.7)) - 0.5);
         float rd = abs(length(q) - ringR + wob);
-        float band = 1.0 - smoothstep(0.0, 0.050 + 0.016 * ringPhase, rd);
+        float band = 1.0 - smoothstep(0.0, 0.045 + 0.014 * ringPhase, rd);
         float glow = 0.50 / (1.0 + rd * rd * 220.0);
         float env = smoothstep(0.0, 0.10, ringPhase) *
                     (1.0 - smoothstep(0.86, 1.0, ringPhase));
         vec3 ringGlowC = mix(vec3(1.0, 0.95, 0.82), occ, 0.55);
-        body += ringGlowC * (band * 1.45 + glow) * env * (isLast > 0.5 ? 1.25 : 1.0);
+        body += ringGlowC * (band * 1.38 + glow) * env * (isLast > 0.5 ? 1.18 : 1.0);
         float ignition = (1.0 - smoothstep(0.0, 0.22, ringPhase)) *
                          (1.1 / (1.0 + dot(q, q) * 18.0));
         body += ringGlowC * ignition;
