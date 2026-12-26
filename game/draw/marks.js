@@ -565,6 +565,7 @@ export function layoutMarks({
   view = {},
   labelScale = null,
   hideHud = false,
+  camera = null,
 } = {}) {
   const safeView = view || {};
   const scale = sanitizeLabelScale(
@@ -705,10 +706,20 @@ export function layoutMarks({
   });
 
   const placed = placeLabels(labels, obstacles);
+  const visible =
+    hideHud && camera
+      ? placed.filter(
+          (item) =>
+            item.anchor.x >= camera.x &&
+            item.anchor.x <= camera.x + camera.width &&
+            item.anchor.y >= camera.y &&
+            item.anchor.y <= camera.y + camera.height,
+        )
+      : placed;
   const planetsOut = new Map();
   const attacksOut = new Map();
   const fleetsOut = new Map();
-  for (const item of placed) {
+  for (const item of visible) {
     if (item.target === 'planet') planetsOut.set(item.planetId, item);
     else if (item.target === 'attack') {
       attacksOut.set(`${item.planetId}:${item.owner}`, item);
@@ -719,7 +730,7 @@ export function layoutMarks({
     planets,
     attackers,
     clusters,
-    placements: placed,
+    placements: visible,
     planetsById: planetsOut,
     attacksByKey: attacksOut,
     fleetsById: fleetsOut,
@@ -794,12 +805,12 @@ function drawOwnerRing(ctx, owner, x, y, radius, ringScale) {
     if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
   } else if (shape === 'hexagon') {
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.34;
-    ctx.lineWidth = 6.2 * ringScale;
+    ctx.globalAlpha = 0.26;
+    ctx.lineWidth = 4.8 * ringScale;
     traceOwnerShape(ctx, 'hexagon', radius + 4.2);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 2.3 * ringScale;
+    ctx.lineWidth = 2.0 * ringScale;
     ctx.stroke();
     ctx.strokeStyle = light;
     ctx.globalAlpha = 0.55;
@@ -808,12 +819,12 @@ function drawOwnerRing(ctx, owner, x, y, radius, ringScale) {
     ctx.stroke();
   } else {
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.34;
-    ctx.lineWidth = 6.2 * ringScale;
+    ctx.globalAlpha = 0.26;
+    ctx.lineWidth = 4.8 * ringScale;
     traceOwnerShape(ctx, 'circle', radius + 4.2);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 2.3 * ringScale;
+    ctx.lineWidth = 2.0 * ringScale;
     ctx.stroke();
     ctx.strokeStyle = light;
     ctx.globalAlpha = 0.55;
@@ -843,12 +854,12 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       maxDefense > 0 && Number.isFinite(defense)
         ? clamp(defense / maxDefense, 0, 1)
         : 0;
-    const defRadius = radius + 10.2;
+    const defRadius = radius + 9.6;
     ctx.save();
     ctx.translate(x, y);
     ctx.lineCap = 'round';
     ctx.strokeStyle = DEFENSE_TRACK;
-    ctx.lineWidth = 3.2 * ringScale;
+    ctx.lineWidth = 2.6 * ringScale;
     ctx.beginPath();
     ctx.arc(0, 0, defRadius, 0, TAU);
     ctx.stroke();
@@ -858,11 +869,11 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
       ctx.beginPath();
       ctx.arc(0, 0, defRadius, start, end);
       ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.22;
-      ctx.lineWidth = 6.2 * ringScale;
+      ctx.globalAlpha = 0.20;
+      ctx.lineWidth = 4.6 * ringScale;
       ctx.stroke();
       ctx.globalAlpha = 1;
-      ctx.lineWidth = 3.2 * ringScale;
+      ctx.lineWidth = 2.6 * ringScale;
       ctx.stroke();
     }
     if (owner !== null && Number.isFinite(Number(planet.buildProgress))) {
@@ -883,12 +894,12 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
     if (attackers.length > 0) {
       const attackerColor = ownerColor(attackers[0].owner);
       const pulse = reducedMotion ? 0.55 : 0.42 + 0.24 * (0.5 + 0.5 * Math.sin(tick * 0.22));
-      const attackRadius = radius + 16.5;
+      const attackRadius = radius + 15.5;
       ctx.save();
       ctx.translate(x, y);
       ctx.strokeStyle = attackerColor;
       ctx.globalAlpha = pulse;
-      ctx.lineWidth = 2.3 * ringScale;
+      ctx.lineWidth = 2.0 * ringScale;
       ctx.lineCap = 'round';
       for (let i = 0; i < 6; i += 1) {
         const a0 = (i / 6) * TAU + 0.18;
@@ -1351,7 +1362,14 @@ export function createMarks(canvas) {
     const touch = safeView.touch === true;
     const cam = camera || { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
     const hideHud = Boolean(safeView.look) || cam.look === true;
-    const layout = layoutMarks({ state, flight, view: safeView, labelScale, hideHud });
+    const layout = layoutMarks({
+      state,
+      flight,
+      view: safeView,
+      labelScale,
+      hideHud,
+      camera: cam,
+    });
     const W = canvas.width;
     const H = canvas.height;
 

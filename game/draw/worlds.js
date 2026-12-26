@@ -221,7 +221,8 @@ void main() {
   float sunD = length(sun * vec2(0.86, 1.0));
   col += vec3(1.00, 0.72, 0.42) * (exp(-sunD * 7.5) * 0.14 +
                                    exp(-sunD * 23.0) * 0.24 +
-                                   exp(-sunD * 88.0) * 0.62);
+                                   exp(-sunD * 88.0) * 0.86);
+  col += vec3(1.0, 0.93, 0.78) * (1.0 - smoothstep(0.0, 0.014, sunD)) * 0.85;
   col += vec3(0.82, 0.60, 0.36) * exp(-abs(sun.y) * 72.0) *
          exp(-abs(sun.x) * 5.0) * 0.16;
 
@@ -267,7 +268,7 @@ void main() {
     // Calmer sky behind the world; then a quiet halo and owner haze.
     float outD = max(0.0, dist - R);
     col *= 1.0 - 0.46 * exp(-outD / (R * 0.80)) * smoothstep(-R, 0.0, -outD);
-    float halo = exp(-outD / (R * 0.40)) * 0.34 + exp(-outD / (R * 1.30)) * 0.10;
+    float halo = exp(-outD / (R * 0.40)) * 0.30 + exp(-outD / (R * 1.30)) * 0.09;
     halo *= mix(0.42, 1.0, ownerFrac) * (0.72 + 0.28 * strength);
     col += occ * halo;
 
@@ -293,8 +294,8 @@ void main() {
         float z = sqrt(max(0.0, 1.0 - dot(q, q)));
         vec3 n = vec3(q, z);
         float ndl = max(dot(n, L), 0.0);
-        float light = 0.11 + 0.89 * pow(smoothstep(-0.08, 1.0, ndl), 0.82);
-        float night = 1.0 - smoothstep(0.06, 0.76, ndl);
+        float light = 0.045 + 0.955 * pow(smoothstep(-0.12, 0.92, ndl), 0.95);
+        float night = 1.0 - smoothstep(-0.02, 0.55, ndl);
 
         float id = me.x;
         float rawSize = me.y;
@@ -366,7 +367,7 @@ void main() {
         float cluster = smoothstep(0.42, 0.70, fbm(q * 2.7 + vec2(id * 1.7, 3.1)));
         float density = mix(0.58, 0.34, size01);
         float towns = step(density, h1) * ldot * cluster;
-        float lightsOn = 0.32 + 0.68 * night;
+        float lightsOn = 0.08 + 0.92 * night;
         vec3 lights = vec3(0.0);
         if (fall > 0.0) {
           float oldOn = 1.0 - smoothstep(0.02, 0.30, fall);
@@ -377,13 +378,13 @@ void main() {
         } else {
           lights = ownerColor(code) * towns * step(0.5, code);
         }
-        body += lights * lightsOn * (1.35 + 0.45 * size01);
+        body += lights * lightsOn * (1.85 + 0.65 * size01);
 
         // A captured world: eclipse flash, dark breath, then a ring of light
         // racing across the face as the new towns light up.
         if (fall > 0.0) {
           float blink = (1.0 - smoothstep(0.0, 0.16, fall)) * step(0.0001, fall);
-          body += vec3(1.0, 0.90, 0.72) * blink * 0.78;
+          body += vec3(1.0, 0.90, 0.72) * blink * 0.58;
           float ringPhase = clamp((fall - 0.10) / 0.72, 0.0, 1.0);
           if (ringPhase > 0.0) {
             float ringR = ringPhase * 1.28;
@@ -876,8 +877,8 @@ export function createWorlds(gl) {
 
       if (a < 30) {
         const ff = a / 30;
-        writeFx(x, y, R * (0.9 + 2.6 * ff) * big, R * (0.9 + 2.6 * ff) * big, 0, 0,
-          white, 0.80 * (1 - ff) * (1 - ff), 0.22, 0);
+        writeFx(x, y, R * (0.9 + 2.2 * ff) * big, R * (0.9 + 2.2 * ff) * big, 0, 0,
+          white, 0.68 * (1 - ff) * (1 - ff), 0.22, 0);
       }
       writeFx(x, y, R * (1.15 + 0.85 * fade) * big, R * (1.15 + 0.85 * fade) * big, 0, 0,
         owner, 0.22 * fade, 0.62, 0);

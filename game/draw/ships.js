@@ -790,9 +790,9 @@ export function createShips(gl) {
       for (const [ex, ey] of engines) {
         const nx = center.x + ex * cs - ey * sn;
         const ny = center.y + ex * sn + ey * cs;
-        const trailLen = Math.min(64, (7 + 46 * engine) * scale);
-        const width = (2.3 + 1.1 * engine) * scale;
-        const alpha = (0.16 + 0.26 * engine) * scale * flicker;
+        const trailLen = Math.min(44, (6 + 34 * engine) * scale);
+        const width = (2.7 + 1.2 * engine) * scale;
+        const alpha = (0.10 + 0.17 * engine) * scale * flicker;
         const back = trailLen * 0.5;
         writeFx(
           fxBack,
@@ -817,7 +817,7 @@ export function createShips(gl) {
           0,
           0,
           col,
-          (0.22 + 0.22 * engine) * scale * flicker,
+          (0.16 + 0.16 * engine) * scale * flicker,
           0.35,
           0,
           occ,
@@ -834,7 +834,7 @@ export function createShips(gl) {
             0,
             0,
             col,
-            (0.11 - k * 0.05) * engine * scale,
+            (0.065 - k * 0.03) * engine * scale,
             0.6,
             0,
             occ,
@@ -921,20 +921,20 @@ export function createShips(gl) {
 
       if (age < 14) {
         const f = age / 14;
-        const size = (6 + 20 * Math.pow(f, 0.55)) * big;
+        const size = (5 + 15 * Math.pow(f, 0.55)) * big;
         writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          [1.0, 0.90, 0.70], 0.86 * Math.pow(1 - f, 1.4), 0.24, 0);
+          [1.0, 0.90, 0.70], 0.78 * Math.pow(1 - f, 1.5), 0.24, 0);
       }
       for (let k = 0; k < 3; k += 1) {
         const a = hash(seed, k * 7 + 11) * TAU;
         const drift = (2 + 7 * hash(seed, k * 7 + 14)) * fSlow * big;
-        const size = (10 + 17 * Math.sqrt(fSlow)) * big * (1 - 0.22 * k);
+        const size = (8 + 14 * Math.sqrt(fSlow)) * big * (1 - 0.22 * k);
         const cc =
           k === 0
-            ? mixRgb(light, col, 0.45)
+            ? mixRgb(col, light, 0.25)
             : k === 1
               ? col
-              : mixRgb(col, [1.0, 0.45, 0.16], 0.45);
+              : mixRgb(col, [1.0, 0.45, 0.16], 0.35);
         writeFx(
           fxFront,
           center.x + Math.cos(a) * drift,
@@ -944,21 +944,21 @@ export function createShips(gl) {
           0,
           0,
           cc,
-          (0.44 - 0.08 * k) * Math.max(0, 1 - age / 62),
+          (0.42 - 0.07 * k) * Math.max(0, 1 - age / 60),
           0.48,
           0,
         );
       }
-      const ringR = (8 + 46 * Math.sqrt(fSlow) * big) / 0.79;
+      const ringR = (7 + 34 * Math.sqrt(fSlow) * big) / 0.79;
       writeFx(fxFront, center.x, center.y, ringR, ringR, 0, 2,
-        age < 22 ? [1.0, 0.82, 0.52] : col, 0.52 * fade, 0.050, 0);
+        age < 22 ? [1.0, 0.82, 0.52] : col, 0.42 * fade, 0.045, 0);
       for (let k = 0; k < 10; k += 1) {
         const a = hash(seed, 40 + k * 3) * TAU + (age / 60) * (k - 4) * 0.12;
-        const speed = (48 + hash(seed, 70 + k * 3) * 78) * big;
+        const speed = (40 + hash(seed, 70 + k * 3) * 72) * big;
         const travel = speed * Math.min(0.9, age / 60) * (1 - 0.18 * fSlow);
         const cx = center.x + Math.cos(a) * travel;
         const cy = center.y + Math.sin(a) * travel;
-        const len = (5 + 11 * (1 - fSlow)) * big;
+        const len = (5 + 9 * (1 - fSlow)) * big;
         writeFx(
           fxFront,
           cx - Math.cos(a) * len,
@@ -968,7 +968,7 @@ export function createShips(gl) {
           a,
           3,
           k % 3 === 0 ? [1.0, 0.90, 0.66] : col,
-          0.70 * Math.max(0, 1 - age / 56),
+          0.62 * Math.max(0, 1 - age / 56),
           0.6,
           0.4,
         );
