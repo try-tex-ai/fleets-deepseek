@@ -307,6 +307,8 @@ export function createLook({
   let lastMarksResolution = { width: VIEW_WIDTH, height: VIEW_HEIGHT };
   let tierIndex = null;
   let budget = null;
+  let onContextLost = null;
+  let onContextRestored = null;
   const camera = createCamera();
 
   const fallbackSize = {
@@ -415,13 +417,11 @@ export function createLook({
       return runDraw(input, false);
     },
     destroy() {
-      for (const [fn, success, failLabel] of [
-        [createWorlds, 'worlds', 'worlds'],
-        [createShips, 'ships', 'ships'],
-      ]) {
-        void fn;
-        void success;
-        void failLabel;
+      if (battleCanvas && typeof battleCanvas.removeEventListener === 'function') {
+        if (onContextLost) battleCanvas.removeEventListener('webglcontextlost', onContextLost);
+        if (onContextRestored) {
+          battleCanvas.removeEventListener('webglcontextrestored', onContextRestored);
+        }
       }
     },
   };
@@ -500,14 +500,14 @@ export function createLook({
   warmed = false;
   setCanvasVisible(true);
 
-  function onContextLost(event) {
+  onContextLost = function handleContextLost(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     lost = true;
     warmed = false;
     fail('context-lost');
-  }
+  };
 
-  function onContextRestored() {
+  onContextRestored = function handleContextRestored() {
     lost = false;
     const rebuilt = buildWebGLModules();
     worlds = rebuilt.worlds;
@@ -523,7 +523,7 @@ export function createLook({
     budget = null;
     setCanvasVisible(true);
     emitFallbackChange();
-  }
+  };
 
   if (battleCanvas && typeof battleCanvas.addEventListener === 'function') {
     battleCanvas.addEventListener('webglcontextlost', onContextLost);

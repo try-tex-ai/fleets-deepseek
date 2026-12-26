@@ -35,7 +35,8 @@ import {
 
 const TAU = Math.PI * 2;
 const MAX_PLANETS = 12;
-const MAX_FX = 9000;
+const MAX_HULLS = 400;
+const MAX_FX = 6000;
 const FLOATS_PER_FX = 13;
 const FLOATS_PER_HULL_VERT = 9;
 const FLOATS_PER_HULL_INSTANCE = 8;
@@ -619,7 +620,7 @@ export function fillHullInstances(hulls, bodies, planets) {
     });
   for (const body of living) {
     const group = body.owner === 0 ? hulls.blue : body.owner === 1 ? hulls.red : null;
-    if (!group || group.count >= MAX_FX) continue;
+    if (!group || group.count >= MAX_HULLS) continue;
     const center = body.canvasCenter || { x: 0, y: 0 };
     const o = group.count * FLOATS_PER_HULL_INSTANCE;
     const d = group.data;
@@ -671,7 +672,7 @@ export function createShips(gl) {
     gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 28);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ARRAY_BUFFER, MAX_FX * FLOATS_PER_HULL_INSTANCE * 4, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_HULLS * FLOATS_PER_HULL_INSTANCE * 4, gl.DYNAMIC_DRAW);
     const istride = FLOATS_PER_HULL_INSTANCE * 4;
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, istride, 0);
@@ -786,7 +787,9 @@ export function createShips(gl) {
       const engines = group.engines;
       const occ = occluderFor(body, planets.index);
       const col = ownerAccent(body.owner);
-      const flicker = 0.86 + 0.14 * Math.sin(time * 5.2 + body.id * 2.11);
+      const flicker = frame.reducedMotion
+        ? 0.9
+        : 0.86 + 0.14 * Math.sin(time * 5.2 + body.id * 2.11);
       for (const [ex, ey] of engines) {
         const nx = center.x + ex * cs - ey * sn;
         const ny = center.y + ex * sn + ey * cs;
@@ -906,6 +909,7 @@ export function createShips(gl) {
     // Ship deaths: white-hot point, side-colour fireball, shock ring, sparks
     // and smoke. The event's seed makes every one a little different.
     for (const event of events) {
+      if (frame.reducedMotion) break;
       if (!event || event.type !== 'death') continue;
       const age = tick - event.tick;
       if (!Number.isFinite(age) || age < 0 || age > 86) continue;
@@ -1041,6 +1045,7 @@ export function createShips(gl) {
 
     // A small flare where a new ship rises, and a soft ring when a fleet leaves.
     for (const event of events) {
+      if (frame.reducedMotion) break;
       if (!event) continue;
       const age = tick - event.tick;
       if (!Number.isFinite(age) || age < 0) continue;
@@ -1061,14 +1066,9 @@ export function createShips(gl) {
     }
 
     if (frame.warm) {
-      if (fxBack.count === 0) {
+      for (const target of [fxBack, fxFront]) {
         for (let kind = 0; kind < 4; kind += 1) {
-          writeFx(fxBack, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
-        }
-      }
-      if (fxFront.count === 0) {
-        for (let kind = 0; kind < 4; kind += 1) {
-          writeFx(fxFront, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
+          writeFx(target, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
         }
       }
     }

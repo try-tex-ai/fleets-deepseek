@@ -66,6 +66,7 @@ uniform vec4 uCam;
 uniform float uTick;
 uniform float uFlash;
 uniform vec3 uFlashCol;
+uniform float uCalm;
 uniform int uCount;
 uniform vec4 uPlanets[12];
 uniform vec4 uMeta[12];
@@ -383,7 +384,8 @@ void main() {
         // A captured world: eclipse flash, dark breath, then a ring of light
         // racing across the face as the new towns light up.
         if (fall > 0.0) {
-          float blink = (1.0 - smoothstep(0.0, 0.16, fall)) * step(0.0001, fall);
+          float calm = 1.0 - uCalm;
+          float blink = (1.0 - smoothstep(0.0, 0.16, fall)) * step(0.0001, fall) * calm;
           body += vec3(1.0, 0.90, 0.72) * blink * 0.58;
           float ringPhase = clamp((fall - 0.10) / 0.72, 0.0, 1.0);
           if (ringPhase > 0.0) {
@@ -391,7 +393,7 @@ void main() {
             float ring = 1.0 - smoothstep(0.0, 0.095, abs(length(q) - ringR));
             ring *= smoothstep(0.0, 0.16, ringPhase) * (1.0 - smoothstep(0.84, 1.0, ringPhase));
             vec3 ringCol = mix(vec3(1.0, 0.94, 0.78), newOcc, 0.35);
-            body += ringCol * ring * (isLast > 0.5 ? 1.55 : 1.15);
+            body += ringCol * ring * (isLast > 0.5 ? 1.55 : 1.15) * calm;
           }
         }
 
@@ -734,6 +736,7 @@ export function createWorlds(gl) {
     tick: gl.getUniformLocation(bg, 'uTick'),
     flash: gl.getUniformLocation(bg, 'uFlash'),
     flashCol: gl.getUniformLocation(bg, 'uFlashCol'),
+    calm: gl.getUniformLocation(bg, 'uCalm'),
     count: gl.getUniformLocation(bg, 'uCount'),
     planets: gl.getUniformLocation(bg, 'uPlanets[0]'),
     meta: gl.getUniformLocation(bg, 'uMeta[0]'),
@@ -842,6 +845,7 @@ export function createWorlds(gl) {
     gl.uniform1f(bgU.tick, tick);
     gl.uniform1f(bgU.flash, u.flash);
     gl.uniform3f(bgU.flashCol, u.flashCol[0], u.flashCol[1], u.flashCol[2]);
+    gl.uniform1f(bgU.calm, frame.reducedMotion ? 1 : 0);
     gl.uniform1i(bgU.count, u.planets);
     gl.uniform4fv(bgU.planets, u.pdata);
     gl.uniform4fv(bgU.meta, u.mdata);
@@ -914,7 +918,7 @@ export function createWorlds(gl) {
           0.62 * fade, 0.4, 0);
       }
     }
-    if (frame.warm && fxCount === 0) {
+    if (frame.warm) {
       for (let kind = 0; kind < 4; kind += 1) {
         writeFx(-10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
       }
@@ -923,6 +927,7 @@ export function createWorlds(gl) {
 
   function drawEffects(frame) {
     if (!frame || !frame.state || !frame.width || !frame.height) return;
+    if (frame.reducedMotion && !frame.warm) return;
     buildFallFx(frame);
     if (fxCount === 0) return;
     gl.viewport(0, 0, frame.width, frame.height);
