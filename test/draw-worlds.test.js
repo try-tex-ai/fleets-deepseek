@@ -329,7 +329,7 @@ test('worlds use two draw calls at most and warm both programs first', () => {
   const warmWorlds = createWorlds(warmGl);
   warmWorlds.draw(frame(state, { warm: true }));
   warmWorlds.drawEffects(frame(state, { warm: true }));
-  assert.equal(warmGl.draws, 4);
+  assert.equal(warmGl.draws, 3);
   assert.equal(warmGl.instanced, 2);
   assert.equal(warmGl.instances[0], 3);
   assert.ok(warmGl.instances[1] >= 4);

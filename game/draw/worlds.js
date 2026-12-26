@@ -1002,6 +1002,8 @@ export function createCamera() {
               rect.x += shake.dx;
               rect.y += shake.dy;
             }
+            rect.x = clamp(rect.x, 0, VIEW_WIDTH - rect.width);
+            rect.y = clamp(rect.y, 0, VIEW_HEIGHT - rect.height);
             this.rect = rect;
             return this.rect;
           }
