@@ -11,12 +11,23 @@
  *   state, flight, view, camera, tick, reducedMotion, width, height,
  * }
  *
- * Everything is drawn in the same 1280x720 logical space as render.js and the
- * WebGL look, then transformed by the camera so a close-up stays sharp. Badge
- * placement is pure and deterministic (layoutMarks): planet badges sit at a
- * world's edge, every badge avoids every other badge, the HUD and the worlds,
- * and the phone's labelScale keeps numbers at a readable size. The drag is
- * drawn after everything else, so it always wins.
+ * The visual language is simple enough to read in a fight on a phone:
+ *
+ *   - a round pill at a world's rim is how many ships orbit there;
+ *   - a pointed pennant with one chevron is a friendly fleet on its way;
+ *   - a pointed pennant with two chevrons, a tinted body and an inward pip is
+ *     a hostile fleet or a hostile force attacking a world;
+ *   - a bright white-rimmed pill on the drag line is how many ships an order
+ *     will launch.
+ *
+ * Every badge carries its owner's shape and colour (circle for side 0,
+ * hexagon for side 1, dashed grey for neutral), so ownership survives without
+ * colour. Rings and arcs belong to the map and transform through the camera;
+ * badges and the score keep a constant screen size anchored to the camera so
+ * close-ups stay sharp, aligned and unclipped. Badge placement is pure and
+ * deterministic (layoutMarks): every badge avoids every other badge, the HUD,
+ * other worlds' orbits and the canvas edge, at labelScale 1 through 2.5. The
+ * drag is drawn after everything else, so it always wins.
  */
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
@@ -33,7 +44,6 @@ import {
   SIDE_NAMES,
   PLANET_DRAW_SCALE,
   NEUTRAL,
-  NEUTRAL_DARK,
   TEXT,
   TEXT_MUTED,
   OUTLINE,
@@ -42,7 +52,6 @@ import {
   DEFENSE_TRACK,
   SOURCE_HIGHLIGHT,
   TARGET_HIGHLIGHT,
-  POINTER_LINE,
 } from '../theme.js';
 
 const TAU = Math.PI * 2;
@@ -222,10 +231,6 @@ function ownerLight(owner) {
   return owner === 0 || owner === 1 ? SIDE_COLORS_LIGHT[owner] : TEXT_MUTED;
 }
 
-function ownerDark(owner) {
-  return owner === 0 || owner === 1 ? SIDE_COLORS_DARK[owner] : NEUTRAL_DARK;
-}
-
 function ownerShape(owner) {
   return owner === 0 || owner === 1 ? SIDE_SHAPES[owner] : 'dashed';
 }
@@ -257,13 +262,6 @@ function rectsOverlap(a, b, gap = 0) {
   );
 }
 
-function rectOverlapArea(a, b) {
-  const width = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
-  if (width <= 0) return 0;
-  const height = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
-  return height > 0 ? width * height : 0;
-}
-
 function circleRectOverlap(circle, rect, gap = 0) {
   const nx = clamp(circle.x, rect.minX, rect.maxX);
   const ny = clamp(circle.y, rect.minY, rect.maxY);
@@ -271,16 +269,6 @@ function circleRectOverlap(circle, rect, gap = 0) {
   const dy = ny - circle.y;
   const radius = circle.r + gap;
   return dx * dx + dy * dy < radius * radius;
-}
-
-function circleOverlapArea(circle, rect) {
-  const minX = Math.max(rect.minX, circle.x - circle.r);
-  const maxX = Math.min(rect.maxX, circle.x + circle.r);
-  const minY = Math.max(rect.minY, circle.y - circle.r);
-  const maxY = Math.min(rect.maxY, circle.y + circle.r);
-  const width = maxX - minX;
-  const height = maxY - minY;
-  return width > 0 && height > 0 ? width * height : 0;
 }
 
 function circleIntersectsRect(circle, rect) {
@@ -294,19 +282,6 @@ function rectFitsBounds(rect, bounds) {
     rect.maxX <= bounds.maxX &&
     rect.maxY <= bounds.maxY
   );
-}
-
-function outsideBoundsArea(rect, bounds) {
-  const insideWidth = Math.max(
-    0,
-    Math.min(rect.maxX, bounds.maxX) - Math.max(rect.minX, bounds.minX),
-  );
-  const insideHeight = Math.max(
-    0,
-    Math.min(rect.maxY, bounds.maxY) - Math.max(rect.minY, bounds.minY),
-  );
-  const area = (rect.maxX - rect.minX) * (rect.maxY - rect.minY);
-  return area - insideWidth * insideHeight;
 }
 
 function supportAtAngle(halfWidth, halfHeight, angle) {
@@ -616,13 +591,21 @@ export function hudLayout(state, labelScale) {
   };
 }
 
-function labelCandidatePositions(label, labelScale) {
+function* labelCandidatePositions(label, labelScale) {
   const stepScale = Math.max(1, labelScale);
-  const nextClear = label.clearRadius + label.halfDiagonal + 6 * stepScale;
-  const ringDistances = [label.baseDistance];
+  const halfWidth = label.width / 2;
+  const halfHeight = label.height / 2;
+  const baseClear =
+    label.baseClear !== undefined
+      ? label.baseClear
+      : Math.max(
+          0,
+          label.baseDistance - supportAtAngle(halfWidth, halfHeight, label.baseAngle),
+        );
+  const ringDistances = [baseClear];
   let distance = Math.max(
-    label.baseDistance + LABEL_FIRST_RING_STEP * stepScale,
-    nextClear,
+    baseClear + LABEL_FIRST_RING_STEP * stepScale,
+    (label.clearRadius || 0) + 6 * stepScale,
   );
   const ringCount =
     labelScale >= 2
@@ -635,32 +618,27 @@ function labelCandidatePositions(label, labelScale) {
     distance += (LABEL_RING_STEP + ring * LABEL_RING_GROWTH) * stepScale;
   }
   const angleStep = TAU / LABEL_DIRECTIONS;
-  const positions = [];
   for (let ring = 0; ring < ringDistances.length; ring += 1) {
     const ringDistance = ringDistances[ring];
     for (const offset of LABEL_DIRECTION_OFFSETS) {
       if (ring === 0 && offset === 0) {
-        positions.push({ x: label.preferred.x, y: label.preferred.y });
+        yield { x: label.preferred.x, y: label.preferred.y };
         continue;
       }
       const angle = label.baseAngle + offset * angleStep;
-      positions.push({
-        x: label.anchor.x + Math.cos(angle) * ringDistance,
-        y: label.anchor.y + Math.sin(angle) * ringDistance,
-      });
+      const support = supportAtAngle(halfWidth, halfHeight, angle);
+      const radius = ringDistance + support;
+      yield {
+        x: label.anchor.x + Math.cos(angle) * radius,
+        y: label.anchor.y + Math.sin(angle) * radius,
+      };
     }
   }
-  return positions;
 }
 
 function obstacleHitsRect(obstacle, rect, gap = 0) {
   if (obstacle.kind === 'circle') return circleRectOverlap(obstacle, rect, gap);
   return rectsOverlap(rect, obstacle, gap);
-}
-
-function obstacleOverlapArea(obstacle, rect) {
-  if (obstacle.kind === 'circle') return circleOverlapArea(obstacle, rect);
-  return rectOverlapArea(rect, obstacle);
 }
 
 function obstacleIsOwn(label, obstacle) {
@@ -684,6 +662,17 @@ function obstacleIsOwn(label, obstacle) {
 
 function freeSpotFits(rect, obstacles, bounds, label = null) {
   if (!rectFitsBounds(rect, bounds)) return false;
+  if (label && label.clearRadius > 0 && label.anchor) {
+    if (
+      circleRectOverlap(
+        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius },
+        rect,
+        0,
+      )
+    ) {
+      return false;
+    }
+  }
   for (const obstacle of obstacles) {
     if (obstacleIsOwn(label, obstacle)) continue;
     if (obstacleHitsRect(obstacle, rect, LABEL_GAP)) return false;
@@ -718,16 +707,20 @@ function findFreeGridSpot(label, obstacles, bounds) {
 function placeLabels(labels, obstacles, bounds) {
   const placements = [];
   for (const label of labels) {
-    const candidates = labelCandidatePositions(label, label.labelScale);
     let found = null;
-    for (const candidate of candidates) {
+    for (const candidate of labelCandidatePositions(label, label.labelScale)) {
       const rect = rectFromCenter(candidate.x, candidate.y, label.width, label.height);
       if (freeSpotFits(rect, obstacles, bounds, label)) {
         found = candidate;
         break;
       }
     }
-    const chosen = found || findFreeGridSpot(label, obstacles, bounds) || candidates[0];
+    const chosen =
+      found ||
+      findFreeGridSpot(label, obstacles, bounds) || {
+        x: label.preferred.x,
+        y: label.preferred.y,
+      };
     const halfWidth = label.width / 2;
     const halfHeight = label.height / 2;
     const minX = bounds.minX + halfWidth;
@@ -878,7 +871,8 @@ export function layoutMarks({
     const metrics = badgeMetrics(text, PLANET_BADGE, badgeScale, 'planet');
     const baseAngle = Math.PI / 2;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseDistance = info.clearRadius + support + 4 * badgeScale;
+    const baseClear = info.clearRadius + 4 * badgeScale;
+    const baseDistance = baseClear + support;
     labels.push({
       target: 'planet',
       kind: 'planet',
@@ -896,6 +890,7 @@ export function layoutMarks({
       },
       baseAngle,
       baseDistance,
+      baseClear,
       clearRadius: info.clearRadius,
       ownPlanetId: planet.id,
     });
@@ -909,7 +904,8 @@ export function layoutMarks({
       const metrics = badgeMetrics(text, ATTACK_BADGE, badgeScale, 'attack');
       const baseAngle = -Math.PI / 2;
       const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-      const baseDistance = info.clearRadius + support + 4 * badgeScale + metrics.pip;
+      const baseClear = info.clearRadius + 4 * badgeScale + metrics.pip;
+      const baseDistance = baseClear + support;
       labels.push({
         target: 'attack',
         kind: 'attack',
@@ -930,6 +926,7 @@ export function layoutMarks({
         },
         baseAngle,
         baseDistance,
+        baseClear,
         clearRadius: info.clearRadius,
         pointerTarget: info.center,
         ownPlanetId: info.id,
@@ -979,7 +976,8 @@ export function layoutMarks({
         : 0;
     const baseAngle = heading + Math.PI;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseDistance = clearRadius + support + 4 * badgeScale + metrics.pip;
+    const baseClear = clearRadius + 4 * badgeScale + metrics.pip;
+    const baseDistance = baseClear + support;
     labels.push({
       target: 'fleet',
       kind: hostile ? 'hostile-fleet' : 'fleet',
@@ -998,6 +996,7 @@ export function layoutMarks({
       },
       baseAngle,
       baseDistance,
+      baseClear,
       clearRadius,
       pointerTarget: targetView ? targetView.center : null,
       ownFleetId: fleet.id,
@@ -1051,13 +1050,6 @@ function traceOwnerShape(ctx, shape, apothem) {
   } else {
     ctx.arc(0, 0, apothem, 0, TAU);
   }
-}
-
-function traceShapeAt(ctx, shape, x, y, radius) {
-  ctx.save();
-  ctx.translate(x, y);
-  traceOwnerShape(ctx, shape, radius);
-  ctx.restore();
 }
 
 function drawShapeMarker(ctx, owner, x, y, radius) {
@@ -1641,16 +1633,7 @@ function sendCountFor(state, sourceId) {
   return total;
 }
 
-function drawDrag(
-  ctx,
-  state,
-  layout,
-  view,
-  touch,
-  labelScale,
-  reducedMotion,
-  hideHud,
-) {
+function drawDrag(ctx, state, layout, view, touch, labelScale, hideHud) {
   if (!Array.isArray(view.sources) || view.sources.length === 0 || !view.pointer) return;
   const pointerX = Number(view.pointer.x);
   const pointerY = Number(view.pointer.y);
@@ -1696,7 +1679,8 @@ function drawDrag(
       const anchor = { x: source.center.x, y: source.center.y };
       const baseAngle = -Math.PI / 2;
       const clearRadius = source.clearRadius;
-      const baseDistance = clearRadius + metrics.height / 2 + 4 * labelScale;
+      const baseClear = clearRadius + 4 * labelScale;
+      const baseDistance = baseClear + metrics.height / 2;
       sendLabels.push({
         kind: 'send',
         owner: source.owner ?? 0,
@@ -1708,6 +1692,7 @@ function drawDrag(
         anchor,
         baseAngle,
         baseDistance,
+        baseClear,
         clearRadius,
         preferred: {
           x: anchor.x + Math.cos(baseAngle) * baseDistance,
@@ -1820,6 +1805,7 @@ function drawDrag(
       anchor: { x: midX, y: midY },
       baseAngle: uy >= 0 ? -Math.PI / 2 : Math.PI / 2,
       baseDistance: 0,
+      baseClear: 0,
       clearRadius: 0,
       preferred: { x: midX, y: midY },
     });
@@ -1976,7 +1962,6 @@ function drawDrag(
   };
   const placedSend = placeLabels(sendLabels, forbidden, bounds);
   for (const badge of placedSend) drawBadge(ctx, badge);
-  void reducedMotion;
 }
 
 export function createMarks(canvas) {
@@ -2030,7 +2015,6 @@ export function createMarks(canvas) {
       safeView,
       touch,
       labelScale,
-      frame.reducedMotion === true,
       hideHud,
     );
   }
