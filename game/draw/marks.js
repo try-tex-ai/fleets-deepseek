@@ -28,8 +28,11 @@
  * deterministic (layoutMarks): every badge avoids every other badge, the HUD,
  * every world, other worlds' orbits at normal phone scales, and the canvas
  * edge, from labelScale 1 through 2.5. A displaced count badge is tied back to
- * its world by a quiet owner-coloured thread. The drag is drawn after
- * everything else, so it always wins.
+ * its world by a quiet owner-coloured thread. createMarks keeps a per-badge
+ * placement memory, so a flying fleet's badge is anchored to the rules
+ * fleet's own position, keeps to one side of its heading, and eases by a
+ * bounded step per tick instead of hopping when badges, worlds or the HUD
+ * cross it. The drag is drawn after everything else, so it always wins.
  */
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
@@ -78,6 +81,16 @@ const GRID_SEARCH_OFFSETS = (() => {
   for (let dy = -32; dy <= 32; dy += 1) {
     for (let dx = -32; dx <= 32; dx += 1) {
       if (dx === 0 && dy === 0) continue;
+      offsets.push({ dx, dy, d: dx * dx + dy * dy });
+    }
+  }
+  offsets.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx);
+  return offsets;
+})();
+const LOCAL_GRID_OFFSETS = (() => {
+  const offsets = [];
+  for (let dy = -8; dy <= 8; dy += 1) {
+    for (let dx = -8; dx <= 8; dx += 1) {
       offsets.push({ dx, dy, d: dx * dx + dy * dy });
     }
   }
@@ -925,18 +938,38 @@ function preferredOffsetFor(label, side) {
 function findFreeOffsetGrid(label, obstacles, bounds, prevOffset, side) {
   const scale = label.labelScale || 1;
   const step = Math.max(10, 8 * scale);
+  const halfW = label.width / 2;
+  const halfH = label.height / 2;
+  const anchorX = clamp(
+    label.anchor.x,
+    bounds.minX + halfW,
+    Math.max(bounds.minX + halfW, bounds.maxX - halfW),
+  );
+  const anchorY = clamp(
+    label.anchor.y,
+    bounds.minY + halfH,
+    Math.max(bounds.minY + halfH, bounds.maxY - halfH),
+  );
+  const stepX = Math.round(prevOffset.x / step);
+  const stepY = Math.round(prevOffset.y / step);
+  for (const local of LOCAL_GRID_OFFSETS) {
+    const x = anchorX + (stepX + local.dx) * step;
+    const y = anchorY + (stepY + local.dy) * step;
+    const ox = x - label.anchor.x;
+    const oy = y - label.anchor.y;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    const rect = rectFromCenter(x, y, label.width, label.height);
+    if (freeSpotFits(rect, obstacles, bounds, label)) return { x: ox, y: oy };
+  }
   let best = null;
   let bestCost = Infinity;
   for (const grid of GRID_SEARCH_OFFSETS) {
-    const ox = grid.dx * step;
-    const oy = grid.dy * step;
+    const x = anchorX + grid.dx * step;
+    const y = anchorY + grid.dy * step;
+    const ox = x - label.anchor.x;
+    const oy = y - label.anchor.y;
     if (!allowedBySide(label, ox, oy, side)) continue;
-    const rect = rectFromCenter(
-      label.anchor.x + ox,
-      label.anchor.y + oy,
-      label.width,
-      label.height,
-    );
+    const rect = rectFromCenter(x, y, label.width, label.height);
     if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
     const cost = Math.hypot(ox - prevOffset.x, oy - prevOffset.y);
     if (cost < bestCost) {
@@ -1763,6 +1796,8 @@ function computeLayout({
   };
 }
 
+// Pure map-space layout. createMarks passes a persistent `memory` Map plus
+// `dt` (ticks since the previous draw) and `tick` for the glide easing.
 export function layoutMarks(args = {}) {
   return computeLayout({ ...(args || {}), space: 'map' });
 }
