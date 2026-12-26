@@ -2723,13 +2723,19 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
         const baseBearing = reducedMotion
           ? -Math.PI / 2 + ((planet.id * 1.7) % TAU)
           : -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
+        const viewInfo = layout.viewPlanets.byId.get(planet.id);
+        const spaceCenter = viewInfo ? viewInfo.center : { x, y };
+        const spaceZoom =
+          viewInfo && info.extent > 1e-6
+            ? viewInfo.extent / info.extent
+            : 1;
         hitBearing = clearShieldHitBearing(
           layout.placements,
-          x,
-          y,
-          shieldRadiusFor(info.extent, ringScale),
+          spaceCenter.x,
+          spaceCenter.y,
+          shieldRadiusFor(info.extent, ringScale) * spaceZoom,
           baseBearing,
-          ringScale,
+          ringScale * spaceZoom,
         );
       }
       drawRaisedShield(

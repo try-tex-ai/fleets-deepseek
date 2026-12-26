@@ -1449,7 +1449,14 @@ function shieldSceneState(ticks = 2490) {
   return state;
 }
 
-function drawMarksWith(ctx, state, view = {}, tick = state.tick, reducedMotion = false) {
+function drawMarksWith(
+  ctx,
+  state,
+  view = {},
+  tick = state.tick,
+  reducedMotion = false,
+  camera = FULL_CAMERA,
+) {
   const canvas = ctx
     ? { width: 844, height: 390, getContext: () => ctx }
     : fakeCanvas(844, 390);
@@ -1459,7 +1466,7 @@ function drawMarksWith(ctx, state, view = {}, tick = state.tick, reducedMotion =
     state,
     flight: null,
     view: { labelScale: 1, ...view },
-    camera: FULL_CAMERA,
+    camera,
     tick,
     reducedMotion,
   });
@@ -2366,4 +2373,55 @@ test('unshielded matches draw no shield clock or shieldHit reaction', () => {
     ),
     false,
   );
+});
+
+test('a close-up camera picks the hit spark bearing in the same space as the badges', () => {
+  const camera = { x: 80, y: 190, width: 600, height: 337.5, zoomed: true };
+  const zoomX = VIEW_WIDTH / camera.width;
+  const zoomY = VIEW_HEIGHT / camera.height;
+  const state = shieldSceneState(2490);
+
+  for (const tick of [2490, 2496, 2502, 2550]) {
+    const live = structuredClone(state);
+    live.tick = tick;
+    live.events = live.events.filter(
+      (event) => event.type !== 'shieldHit' || event.tick <= tick,
+    );
+    live.events.push({ type: 'shieldHit', planet: 2, owner: 0, tick });
+    const draw = drawMarksWith(
+      null,
+      live,
+      { labelScale: 1.4 },
+      tick,
+      false,
+      camera,
+    );
+    assert.ok(draw.layout.placements.length > 0);
+    const sparkStrokes = pathStrokes(draw.calls).filter(
+      (stroke) => stroke.strokeStyle === '#ffffff' && stroke.segments.length >= 2,
+    );
+    assert.ok(sparkStrokes.length >= 1, `tick ${tick} draws the spark cross`);
+    for (const stroke of sparkStrokes) {
+      for (const segment of stroke.segments) {
+        const points = [
+          segment.from,
+          segment.to,
+          {
+            x: (segment.from.x + segment.to.x) / 2,
+            y: (segment.from.y + segment.to.y) / 2,
+          },
+        ];
+        for (const point of points) {
+          const sx = (point.x - camera.x) * zoomX;
+          const sy = (point.y - camera.y) * zoomY;
+          for (const placement of draw.layout.placements) {
+            assert.ok(
+              pointToRectGap(sx, sy, placement.rect) > 0,
+              `tick ${tick} spark arm clears ${placement.target} badge in close-up`,
+            );
+          }
+        }
+      }
+    }
+  }
 });
