@@ -31,16 +31,22 @@ import {
   SIDE_RGB,
   SIDE_RGB_LIGHT,
   NEUTRAL_RGB,
+  SUN_DIR,
 } from '../theme.js';
 
 const TAU = Math.PI * 2;
 const MAX_PLANETS = 12;
 const MAX_HULLS = 400;
-const MAX_FX = 7000;
+const MAX_FX = 9000;
 const FLOATS_PER_FX = 13;
 const FLOATS_PER_HULL_VERT = 9;
 const FLOATS_PER_HULL_INSTANCE = 8;
 const SHOT_TICKS = 12;
+const SHOT_TRAVEL_TICKS = 5;
+const DEATH_TICKS = 56;
+const FX_KINDS = 5;
+const SUN_X = SUN_DIR[0].toFixed(2);
+const SUN_Y = SUN_DIR[1].toFixed(2);
 
 const HULL_VS = `#version 300 es
 precision highp float;
@@ -108,19 +114,22 @@ void main() {
   }
 
   vec3 c = vColor;
-  vec2 L = normalize(vec2(-0.58, -0.64));
-  float light = 0.64 + 0.36 * clamp(dot(normalize(vNormal), L), -0.25, 1.0);
+  vec2 L = normalize(vec2(${SUN_X}, ${SUN_Y}));
+  float ndl = dot(normalize(vNormal), L);
+  float light = 0.80 + 0.30 * clamp(ndl, -0.40, 1.0);
   c *= light;
+  c += c * 0.20 * pow(clamp(ndl, 0.0, 1.0), 2.0);
 
   if (vMat > 1.5) {
     // Engine throats: hotter and whiter as the ship speeds up.
     float e = clamp(vEngine, 0.0, 1.0);
-    float flicker = 0.93 + 0.11 * sin(uTick * 0.71 + vPhase * 2.13);
-    c = mix(c * 0.55, c * 2.2 + vec3(0.16, 0.20, 0.24) * e, 0.25 + 0.75 * e) * flicker;
+    float flicker = 0.94 + 0.10 * sin(uTick * 0.71 + vPhase * 2.13);
+    float glow = mix(0.62, 2.35, e);
+    c = (c * glow + mix(vec3(0.02, 0.03, 0.04), vec3(0.28, 0.30, 0.32), e) * e) * flicker;
   } else if (vMat > 0.5) {
     // Canopy glass and lit accent strips catch the upper-left sun.
-    c *= 1.08 + 0.09 * sin(uTick * 0.23 + vPhase);
-    c += vec3(0.10, 0.13, 0.15) * smoothstep(0.2, 0.85, -vLocal.x - vLocal.y);
+    c *= 1.10 + 0.07 * sin(uTick * 0.23 + vPhase);
+    c += vec3(0.11, 0.14, 0.16) * smoothstep(0.2, 0.85, -vLocal.x - vLocal.y);
   }
   outColor = vec4(c, 1.0);
 }`;
@@ -191,10 +200,13 @@ void main() {
       : 0.0;
     amount = body * (1.0 - 0.38 * p1) + core + rim;
   } else if (kind < 1.5) {
-    float across = abs(vP.y);
+    // Oriented streak. p2 > 0 tapers the tail (wakes); 0 keeps a bolt width.
+    float x = clamp(vP.x * 0.5 + 0.5, 0.0, 1.0);
+    float taper = mix(1.0, mix(0.20, 1.0, pow(x, 0.6)), clamp(p2, 0.0, 1.0));
+    float across = abs(vP.y) / max(taper, 0.02);
     float body = pow(max(0.0, 1.0 - across), 2.7) * 0.62;
     float core = exp(-across * across * 9.0) * 0.72;
-    float head = mix(1.0, clamp(vP.x * 0.5 + 0.5, 0.0, 1.0), clamp(p1, 0.0, 1.0));
+    float head = mix(1.0, x, clamp(p1, 0.0, 1.0));
     float edge = 1.0 - smoothstep(0.84, 1.0, abs(vP.x));
     amount = (body + core) * head * edge;
   } else if (kind < 2.5) {
@@ -203,7 +215,7 @@ void main() {
     float shell = 1.0 - smoothstep(0.0, w, abs(r - 0.79));
     shell += exp(-abs(r - 0.79) * 13.0 / max(w, 0.08)) * 0.26;
     amount = shell * (1.0 - smoothstep(0.91, 1.0, r));
-  } else {
+  } else if (kind < 3.5) {
     float x = clamp(vP.x * 0.5 + 0.5, 0.0, 1.0);
     float width = mix(0.14, 1.0, pow(x, 0.7));
     float across = abs(vP.y) / width;
@@ -211,6 +223,15 @@ void main() {
     float fade = smoothstep(0.0, 0.16, x) * (1.0 - smoothstep(0.78, 1.0, x));
     float hot = exp(-across * across * 18.0) * smoothstep(0.70, 0.94, x) * 0.9;
     amount = (body * 0.76 + hot) * fade * mix(1.0, p2, x);
+  } else {
+    // Tumbling hull shard: a tapered plate with a sun-lit facet.
+    float along = clamp(vP.x * 0.5 + 0.5, 0.0, 1.0);
+    float taper = mix(0.42, 1.0, along);
+    float across = abs(vP.y) / max(taper, 0.2);
+    float mask = (1.0 - smoothstep(0.86, 1.0, across)) *
+                 (1.0 - smoothstep(0.82, 1.0, abs(vP.x)));
+    float facet = 0.48 + 0.52 * smoothstep(-0.7, 0.7, -vP.x * 0.55 - vP.y * 0.83);
+    amount = mask * facet;
   }
 
   amount = clamp(amount, 0.0, 2.2);
@@ -219,30 +240,30 @@ void main() {
 
 const SWATCH = {
   blue: {
-    outline: '#02050b',
-    dark: '#102238',
-    hull: '#315f84',
-    mid: '#5790b8',
-    light: '#a9d5e9',
-    white: '#ecfbff',
-    accent: '#51dcff',
-    glass: '#c7f7ff',
-    engine: '#9af0ff',
-    hot: '#f2ffff',
-    shade: '#1b3a57',
+    outline: '#01050c',
+    dark: '#143650',
+    hull: '#3e83b4',
+    mid: '#73bbdf',
+    light: '#d0f0fc',
+    white: '#f6feff',
+    accent: '#62e2ff',
+    glass: '#cdf8ff',
+    engine: '#96f0ff',
+    hot: '#ffffff',
+    shade: '#225471',
   },
   red: {
-    outline: '#080502',
-    dark: '#3a2608',
-    hull: '#9a6714',
-    mid: '#c98b1f',
-    light: '#f7d488',
-    white: '#fff4d6',
-    accent: '#ffb52e',
-    glass: '#ffe2a0',
+    outline: '#070402',
+    dark: '#4b3008',
+    hull: '#b97c1d',
+    mid: '#e4a938',
+    light: '#ffe9b3',
+    white: '#fff8e3',
+    accent: '#ffc247',
+    glass: '#ffe9b3',
     engine: '#ffc24d',
-    hot: '#fff2c8',
-    shade: '#5a3c12',
+    hot: '#fff6d8',
+    shade: '#7d5211',
   },
 };
 
@@ -318,70 +339,76 @@ function buildBlueMesh() {
     });
   };
 
-  const blade = [[2.8, 1.95], [-1.15, 5.70], [-5.92, 5.70], [-4.62, 4.28], [-8.05, 4.45], [-5.28, 2.08]];
+  // Single slim fuselage with swept wings and a needle nose.
+  const blade = [[3.0, 1.90], [-0.9, 5.85], [-5.7, 5.85], [-4.4, 4.25], [-8.1, 4.55], [-5.2, 2.05]];
   both(blade, 'hull', { outline: 1.075, shade: 0.98 });
-  const spur = [[-5.9, 2.10], [-11.35, 4.56], [-10.02, 2.20], [-7.15, 1.42]];
+  const spur = [[-5.7, 2.30], [-11.5, 4.85], [-10.3, 2.55], [-7.0, 1.45]];
   both(spur, 'dark', { outline: 1.06, shade: 0.96 });
 
-  const spine = [[11.42, 0], [7.92, 1.42], [3.35, 2.34], [-3.6, 2.66], [-8.35, 2.14],
-                 [-11.30, 1.24], [-11.30, -1.24], [-8.35, -2.14], [-3.6, -2.66],
-                 [3.35, -2.34], [7.92, -1.42]];
+  const spine = [[11.9, 0], [8.3, 1.35], [3.4, 2.25], [-3.7, 2.55], [-8.5, 2.05],
+                 [-11.4, 1.15], [-11.4, -1.15], [-8.5, -2.05], [-3.7, -2.55],
+                 [3.4, -2.25], [8.3, -1.35]];
   add(spine, 'hull', { outline: 1.055, shade: 1.0 });
 
-  both([[2.38, 2.10], [-1.06, 5.37], [-1.96, 5.37], [-0.80, 3.22], [2.02, 1.98]],
-       'light', { shade: 1.10, normal: [-0.65, -0.75] });
-  both([[-0.15, 5.46], [-5.55, 5.46], [-4.76, 4.76], [-0.32, 4.76]],
+  // Swept wing: pale leading edge, ion strip, lit panel and shaded root.
+  both([[2.55, 2.05], [-0.82, 5.50], [-1.75, 5.50], [-0.58, 3.25], [2.15, 1.95]],
+       'light', { shade: 1.12, normal: [-0.65, -0.75] });
+  both([[-0.05, 5.55], [-5.45, 5.55], [-4.6, 4.82], [-0.22, 4.82]],
        'accent', { shade: 1.0, material: 1, normal: [-0.1, -1] });
-  both([[-2.56, 4.62], [-7.28, 4.42], [-6.46, 3.43], [-3.93, 3.63]],
-       'mid', { shade: 1.04, normal: [0.1, -0.8] });
-  both([[-3.92, 3.12], [-6.65, 2.46], [-8.10, 3.94], [-7.32, 4.34]],
+  both([[-2.4, 4.75], [-7.1, 4.5], [-6.35, 3.5], [-3.85, 3.7]],
+       'mid', { shade: 1.06, normal: [0.1, -0.8] });
+  both([[-3.8, 3.2], [-6.6, 2.55], [-8.0, 4.0], [-7.2, 4.4]],
        'shade', { shade: 0.92, normal: [0.45, 0.7] });
-  both([[-6.54, 3.58], [-8.07, 4.48], [-7.52, 3.14], [-6.34, 2.39]],
-       'mid', { shade: 0.98, normal: [0.4, -0.7] });
+  both([[-6.45, 3.65], [-7.95, 4.55], [-7.4, 3.2], [-6.25, 2.45]],
+       'mid', { shade: 1.0, normal: [0.4, -0.7] });
 
-  both([[-7.28, 2.28], [-11.05, 4.29], [-10.25, 2.90], [-8.61, 2.10]],
-       'mid', { shade: 1.06, normal: [-0.3, -0.9] });
-  both([[-6.38, 2.06], [-9.86, 2.32], [-8.08, 1.55], [-6.38, 1.38]],
+  // Twin tail spurs with lit tips.
+  both([[-8.2, 2.62], [-11.3, 4.62], [-10.5, 3.4], [-8.8, 2.55]],
+       'mid', { shade: 1.08, normal: [-0.3, -0.9] });
+  both([[-6.2, 2.1], [-9.9, 2.4], [-8.1, 1.6], [-6.2, 1.4]],
        'dark', { shade: 0.95 });
 
-  add([[10.95, 0], [7.62, 1.08], [3.18, 1.72], [-3.7, 1.92], [-8.35, 1.48], [-10.75, 0.82],
-       [-10.75, 0.05], [-8.2, 0.55], [-3.6, 0.85], [3.0, 0.72], [7.2, 0.44]],
-      'mid', { shade: 1.10, normal: [-0.5, -0.86] });
-  add([[10.95, 0], [7.55, -0.52], [3.15, -0.98], [-3.7, -1.25], [-8.35, -1.10], [-10.75, -0.55],
-       [-10.75, -0.95], [-8.35, -1.6], [-3.6, -1.86], [3.0, -1.64], [7.25, -0.72]],
+  // Lit upper spine plate and shaded lower channel.
+  add([[11.35, 0], [7.9, 1.02], [3.25, 1.65], [-3.75, 1.85], [-8.45, 1.42], [-10.95, 0.78],
+       [-10.95, 0.08], [-8.3, 0.55], [-3.65, 0.82], [3.05, 0.7], [7.4, 0.42]],
+      'mid', { shade: 1.12, normal: [-0.5, -0.86] });
+  add([[11.35, 0], [7.82, -0.5], [3.22, -0.95], [-3.75, -1.22], [-8.45, -1.07], [-10.95, -0.52],
+       [-10.95, -0.92], [-8.45, -1.55], [-3.68, -1.8], [3.05, -1.58], [7.4, -0.7]],
       'shade', { shade: 0.84, normal: [0.45, 0.89] });
-  add([[10.88, 0], [8.45, 0.66], [7.88, 0.14], [8.55, -0.22]],
+  add([[11.3, 0], [8.75, 0.62], [8.15, 0.13], [8.85, -0.22]],
       'light', { shade: 1.12, normal: [-0.8, -0.5] });
 
-  add([[7.85, 0], [6.82, 0.92], [4.02, 1.10], [2.54, 0], [4.02, -1.10], [6.82, -0.92]],
-      'dark', { shade: 1.0, outline: 1.08 });
-  add([[7.22, 0], [6.46, 0.66], [4.22, 0.79], [3.16, 0], [4.22, -0.79], [6.46, -0.66]],
+  // Canopy: dark frame, luminous glass and a white glint.
+  add([[8.15, 0], [7.05, 1.0], [4.05, 1.18], [2.45, 0], [4.05, -1.18], [7.05, -1.0]],
+      'dark', { shade: 1.0, outline: 1.09 });
+  add([[7.5, 0], [6.65, 0.72], [4.32, 0.85], [3.18, 0], [4.32, -0.85], [6.65, -0.72]],
       'glass', { shade: 1.0, material: 1 });
-  add([[6.25, -0.34], [5.42, -0.56], [5.30, 0.02], [6.02, 0.20]],
+  add([[6.48, -0.36], [5.58, -0.60], [5.46, 0.02], [6.22, 0.22]],
       'hot', { shade: 1.0, material: 1 });
 
-  both([[2.0, 1.76], [-4.9, 1.96], [-5.05, 1.52], [1.94, 1.32]],
+  both([[2.0, 1.72], [-4.95, 1.9], [-5.1, 1.48], [1.94, 1.3]],
        'dark', { shade: 0.96 });
-  both([[-0.55, 1.82], [-3.55, 1.92], [-3.82, 1.66], [-0.62, 1.55]],
+  both([[-0.55, 1.76], [-3.6, 1.86], [-3.88, 1.62], [-0.62, 1.5]],
        'accent', { shade: 1.0, material: 1 });
-  both([[-6.8, 1.46], [-9.68, 1.04], [-9.72, 0.68], [-6.84, 1.12]],
+  both([[-6.9, 1.42], [-9.75, 1.0], [-9.8, 0.64], [-6.94, 1.08]],
        'mid', { shade: 0.94 });
 
-  both([[-8.25, 1.42], [-11.34, 2.46], [-11.52, 1.34], [-8.66, 0.96]],
+  // Outboard engine pods: dark clamps with hot cyan throats.
+  both([[-8.2, 1.35], [-11.5, 2.4], [-11.7, 1.3], [-8.6, 0.92]],
        'hull', { shade: 0.98, outline: 1.07 });
-  both([[-9.05, 1.54], [-11.24, 2.24], [-11.34, 1.58], [-9.22, 1.24]],
+  both([[-9.0, 1.5], [-11.4, 2.2], [-11.5, 1.55], [-9.2, 1.2]],
        'engine', { shade: 1.0, material: 2 });
-  both([[-11.44, 1.48], [-12.38, 2.05], [-12.38, 1.72], [-11.44, 1.30]],
+  both([[-11.55, 1.44], [-12.5, 2.0], [-12.5, 1.68], [-11.55, 1.26]],
        'hot', { shade: 1.0, material: 2 });
 
-  add([[-9.25, 0.70], [-11.72, 0.52], [-11.72, -0.52], [-9.25, -0.70]],
+  add([[-9.2, 0.68], [-11.8, 0.5], [-11.8, -0.5], [-9.2, -0.68]],
       'dark', { shade: 0.92, outline: 1.06 });
-  add([[-10.15, 0.46], [-11.78, 0.31], [-11.78, -0.31], [-10.15, -0.46]],
+  add([[-10.1, 0.44], [-11.85, 0.3], [-11.85, -0.3], [-10.1, -0.44]],
       'engine', { shade: 1.0, material: 2 });
 
   add([[1.00, 0.04], [-0.55, 0.52], [-2.40, 0.50], [-0.92, 0.02], [-2.40, -0.46], [-0.55, -0.48]],
       'white', { shade: 1.0, material: 0 });
-  return normalizeMesh(out, 24.0, 13.0, [[-11.0, 1.55], [-11.0, -1.55]]);
+  return normalizeMesh(out, 24.0, 13.0, [[-11.6, 1.55], [-11.6, -1.55]]);
 }
 
 // Side 1 is two amber hulls side by side with a clear gap between them.
@@ -398,55 +425,67 @@ function buildRedMesh() {
     });
   };
 
-  const body = [[11.6, 2.2], [10.5, 4.5], [7.2, 5.9], [2.4, 5.55], [-3.4, 6.0],
-                [-8.4, 5.4], [-11.4, 3.85], [-11.4, 2.15], [-7.8, 1.68],
-                [-2.6, 1.9], [2.6, 1.72], [7.4, 1.6]];
-  both(body, 'hull', { outline: 1.055, shade: 1.0 });
+  // Each of the two hulls is a full fuselage with nose, canopy, plating and
+  // its own engine. The centreline gap stays open from bow to stern.
+  const body = [[11.9, 3.45], [10.35, 5.25], [7.1, 5.9], [2.5, 5.55], [-4.2, 6.0],
+                [-8.65, 5.45], [-10.95, 4.4], [-11.45, 2.4], [-9.55, 1.95],
+                [-4.0, 2.0], [2.2, 1.95], [6.6, 1.85], [9.9, 2.4]];
+  both(body, 'hull', { outline: 1.06, shade: 1.0 });
 
-  both([[-7.6, 4.4], [-10.8, 5.85], [-10.0, 4.35], [-8.2, 3.8]],
-       'dark', { outline: 1.06, shade: 0.96 });
-  both([[5.0, 1.62], [-7.8, 1.72], [-7.8, 2.36], [1.8, 2.28], [5.4, 1.98]],
-       'dark', { shade: 0.90 });
-
-  both([[6.4, 2.75], [2.0, 4.85], [-3.2, 5.20], [-8.0, 4.70], [-10.4, 3.55],
-        [-10.4, 2.65], [-7.4, 3.00], [-2.8, 3.05], [2.2, 2.55], [6.2, 2.20]],
-       'mid', { shade: 1.06, normal: [-0.55, -0.83] });
-  both([[11.2, 2.8], [10.3, 4.35], [7.4, 5.6], [7.2, 5.15], [9.7, 4.15], [10.6, 2.75]],
-       'light', { shade: 1.10, normal: [-0.75, -0.65] });
-  both([[-3.2, 6.0], [-8.4, 5.4], [-11.4, 3.85], [-11.4, 3.1], [-8.0, 4.7], [-3.2, 5.20]],
-       'shade', { shade: 0.86, normal: [0.45, 0.89] });
-
-  both([[0.8, 4.9], [-4.0, 5.55], [-8.2, 5.05], [-8.0, 4.62], [-3.8, 4.98], [0.6, 4.42]],
-       'mid', { shade: 1.02, normal: [-0.2, -0.98] });
-  both([[-0.9, 5.12], [-4.2, 5.58], [-7.7, 5.16], [-7.72, 4.95], [-4.2, 5.35], [-0.95, 4.9]],
+  // Dark channel along the gap edge.
+  both([[9.35, 2.3], [6.5, 2.1], [2.2, 2.22], [-4.0, 2.28], [-9.45, 2.22],
+        [-9.35, 2.72], [-4.0, 2.82], [2.2, 2.72], [6.45, 2.6], [9.15, 2.82]],
+       'dark', { shade: 0.88 });
+  // Lit outer leading edge.
+  both([[10.65, 4.55], [9.5, 5.1], [6.85, 5.62], [4.9, 5.5], [7.0, 5.05], [9.3, 4.2]],
+       'light', { shade: 1.12, normal: [-0.75, -0.65] });
+  // Main lit dorsal plate.
+  both([[8.6, 2.95], [6.4, 4.5], [2.4, 4.85], [-3.2, 4.95], [-8.0, 4.58],
+        [-10.15, 3.75], [-8.5, 3.1], [-3.1, 3.42], [1.9, 3.3], [5.9, 3.12]],
+       'mid', { shade: 1.08, normal: [-0.55, -0.83] });
+  // Shaded aft flank.
+  both([[-8.95, 5.25], [-10.75, 4.35], [-11.25, 2.55], [-9.55, 2.1],
+        [-9.2, 3.95], [-8.2, 4.8]],
+       'shade', { shade: 0.88, normal: [0.45, 0.89] });
+  // Nose cap and its bright bevel.
+  both([[11.75, 3.45], [10.35, 4.85], [9.15, 4.65], [9.3, 2.95], [10.6, 2.85]],
+       'mid', { shade: 1.06, normal: [-0.65, -0.75] });
+  both([[11.55, 3.6], [10.55, 4.35], [9.9, 4.25], [10.85, 3.55]],
+       'light', { shade: 1.12, normal: [-0.7, -0.7] });
+  // Ion strip along the hull.
+  both([[2.2, 4.38], [-3.7, 4.45], [-3.9, 4.08], [2.0, 4.02]],
        'accent', { shade: 1.0, material: 1, normal: [-0.1, -1] });
-
-  both([[6.9, 2.62], [6.2, 3.85], [3.8, 4.2], [2.3, 3.85], [3.2, 2.88]],
-       'dark', { shade: 1.0, outline: 1.07 });
-  both([[6.3, 2.98], [5.8, 3.68], [3.9, 3.94], [2.95, 3.72], [3.65, 3.18]],
+  // Panel seams.
+  both([[-0.35, 5.35], [-0.62, 2.6], [-0.22, 2.6], [0.05, 5.35]],
+       'dark', { shade: 0.92 });
+  both([[-5.3, 5.6], [-5.55, 2.55], [-5.15, 2.55], [-4.9, 5.6]],
+       'dark', { shade: 0.92 });
+  // Canopy: dark frame, glass and a white glint on each hull.
+  both([[8.35, 3.25], [7.95, 4.5], [5.9, 4.72], [4.55, 3.8], [4.95, 3.15], [7.05, 3.0]],
+       'dark', { shade: 1.0, outline: 1.08 });
+  both([[7.92, 3.52], [7.55, 4.28], [6.02, 4.42], [5.05, 3.76], [5.35, 3.38], [6.95, 3.26]],
        'glass', { shade: 1.0, material: 1 });
-  both([[5.6, 3.38], [5.1, 3.62], [4.4, 3.70], [4.85, 3.42]],
+  both([[7.15, 3.78], [6.85, 4.1], [6.05, 4.17], [6.35, 3.88]],
        'hot', { shade: 1.0, material: 1 });
-
-  both([[-8.2, 2.9], [-11.5, 4.0], [-11.5, 2.55], [-8.6, 2.25]],
-       'dark', { shade: 0.95, outline: 1.06 });
-  both([[-9.1, 3.12], [-11.3, 3.75], [-11.3, 3.0], [-9.2, 2.72]],
+  // Outrigger fin at the rear outer edge.
+  both([[-6.3, 5.62], [-9.55, 6.15], [-8.75, 5.2], [-6.85, 5.32]],
+       'dark', { shade: 0.96, outline: 1.06 });
+  both([[-7.2, 5.62], [-9.35, 6.02], [-8.8, 5.45], [-7.4, 5.45]],
+       'mid', { shade: 1.06, normal: [-0.3, -0.9] });
+  // Engine housing, throat and hot exit.
+  both([[-8.55, 2.45], [-11.45, 2.6], [-11.65, 4.35], [-10.05, 4.95], [-8.95, 4.2]],
+       'dark', { shade: 1.0, outline: 1.06 });
+  both([[-9.75, 2.9], [-11.35, 3.0], [-11.45, 4.05], [-10.3, 4.55], [-9.55, 4.0]],
        'engine', { shade: 1.0, material: 2 });
-  both([[-11.35, 3.32], [-12.15, 3.72], [-12.15, 3.4], [-11.35, 3.05]],
+  both([[-11.35, 3.15], [-12.15, 3.45], [-12.15, 3.75], [-11.35, 3.9]],
        'hot', { shade: 1.0, material: 2 });
-  both([[-7.9, 4.6], [-10.7, 5.7], [-10.15, 4.62], [-8.5, 4.1]],
-       'accent', { shade: 1.0, material: 1 });
-
-  both([[4.2, 2.85], [-3.8, 3.25], [-4.0, 2.95], [4.05, 2.55]],
-       'dark', { shade: 0.94 });
-  both([[2.6, 3.55], [1.5, 4.05], [0.2, 4.0], [1.4, 3.55], [0.2, 3.1], [1.5, 3.05]],
-       'white', { shade: 1.0 });
-  both([[-4.6, 3.5], [-5.35, 3.46], [-5.42, 2.85], [-4.7, 2.88]],
+  // Small utility vents break up the flank.
+  both([[-3.4, 3.7], [-4.2, 3.65], [-4.28, 3.1], [-3.48, 3.15]],
        'light', { shade: 1.05 });
-  both([[-5.7, 3.45], [-6.45, 3.41], [-6.52, 2.8], [-5.8, 2.83]],
+  both([[-4.65, 3.65], [-5.45, 3.6], [-5.53, 3.05], [-4.73, 3.1]],
        'light', { shade: 1.05 });
 
-  return normalizeMesh(out, 24.0, 13.0, [[-10.6, 3.2], [-10.6, -3.2]]);
+  return normalizeMesh(out, 24.0, 13.0, [[-11.7, 3.5], [-11.7, -3.5]]);
 }
 
 function meshBounds(mesh) {
@@ -769,11 +808,13 @@ export function createShips(gl) {
     const shots = flight && Array.isArray(flight.shots) ? flight.shots : [];
     const events = flight && Array.isArray(flight.events) ? flight.events : [];
     const toCanvas = (x, y) => worldToCanvas(state, x, y);
-    const livingById = new Map();
+    const ownerById = new Map();
     for (const body of bodies) {
-      if (body && body.state !== 'wreck' && body.weight > 0) livingById.set(body.id, body);
+      if (body) ownerById.set(body.id, body.owner);
     }
     const time = tick / 60;
+    const still = frame.reducedMotion === true;
+    const flashScale = still ? 0.5 : 1;
 
     // Engine wakes: soft tapers no longer than about three ships.
     for (const body of bodies) {
@@ -781,22 +822,40 @@ export function createShips(gl) {
       const center = toCanvas(body.x, body.y);
       const scale = Number.isFinite(body.scale) ? clamp(body.scale, 0.2, 1.4) : 1;
       const engine = Number.isFinite(body.engine) ? clamp(body.engine, 0, 1) : 0.35;
+      const power = clamp((engine - 0.25) / 0.75, 0, 1);
       const cs = Math.cos(body.heading);
       const sn = Math.sin(body.heading);
       const group = body.owner === 0 ? hulls.blue : hulls.red;
       const engines = group.engines;
       const occ = occluderFor(body, planets.index);
       const col = ownerAccent(body.owner);
-      const flicker = frame.reducedMotion
-        ? 0.9
-        : 0.86 + 0.14 * Math.sin(time * 5.2 + body.id * 2.11);
-      for (const [ex, ey] of engines) {
+      const light = ownerAccentLight(body.owner);
+      const flicker = still
+        ? 0.94
+        : 0.88 + 0.12 * Math.sin(time * 6.4 + body.id * 2.11 + (body.bank || 0) * 3);
+      for (let e = 0; e < engines.length; e += 1) {
+        const [ex, ey] = engines[e];
         const nx = center.x + ex * cs - ey * sn;
         const ny = center.y + ex * sn + ey * cs;
-        const trailLen = Math.min(44, (6 + 34 * engine) * scale);
-        const width = (2.7 + 1.2 * engine) * scale;
-        const alpha = (0.10 + 0.17 * engine) * scale * flicker;
+        const trailLen = Math.min(62, (12 + 50 * power) * scale);
+        const width = (1.9 + 1.5 * power) * scale;
+        const alpha = (0.10 + 0.26 * power) * scale * flicker;
         const back = trailLen * 0.5;
+        const wakeCol = mixRgb(col, light, 0.3);
+        writeFx(
+          fxBack,
+          nx - cs * back,
+          ny - sn * back,
+          back,
+          width * 1.7,
+          body.heading,
+          1,
+          col,
+          alpha * 0.55,
+          0.90,
+          1,
+          occ,
+        );
         writeFx(
           fxBack,
           nx - cs * back,
@@ -805,55 +864,28 @@ export function createShips(gl) {
           width,
           body.heading,
           1,
-          col,
+          wakeCol,
           alpha,
-          0.97,
-          0,
+          0.95,
+          1,
           occ,
         );
-        writeFx(
-          fxBack,
-          nx,
-          ny,
-          (3.2 + 1.4 * engine) * scale,
-          (3.2 + 1.4 * engine) * scale,
-          0,
-          0,
-          col,
-          (0.16 + 0.16 * engine) * scale * flicker,
-          0.35,
-          0,
-          occ,
-        );
-        for (let k = 0; k < 2; k += 1) {
-          const along = trailLen * (0.38 + 0.32 * k);
-          const size = (3.6 - k * 1.3) * scale * (0.7 + 0.5 * engine);
-          writeFx(
-            fxBack,
-            nx - cs * along,
-            ny - sn * along,
-            size,
-            size,
-            0,
-            0,
-            col,
-            (0.065 - k * 0.03) * engine * scale,
-            0.6,
-            0,
-            occ,
-          );
-        }
+        const bloom = (2.2 + 1.8 * power) * scale;
+        writeFx(fxBack, nx, ny, bloom, bloom, 0, 0, wakeCol,
+          (0.16 + 0.24 * power) * scale * flicker, 0.35, 0, occ);
+        const ember = (3.4 - 1.0 * power) * scale;
+        writeFx(fxBack, nx - cs * trailLen * 0.72, ny - sn * trailLen * 0.72,
+          ember, ember, 0, 0, col, 0.075 * power * scale, 0.6, 0, occ);
       }
     }
 
-    // Shots: a moving thin bright bolt and a small impact flash.
+    // Shots: a thin bright bolt from shooter to target, with a muzzle glint
+    // and a small flash where it lands. The shot's stored endpoints are used
+    // even if either body dies while the bolt is still in flight.
     for (const shot of shots) {
       if (!shot) continue;
       const age = tick - shot.tick;
       if (!Number.isFinite(age) || age < 0 || age > SHOT_TICKS) continue;
-      const shooter = livingById.get(shot.shooter);
-      const target = livingById.get(shot.target);
-      if (!shooter || !target) continue;
       const origin = toCanvas(shot.x1, shot.y1);
       const hit = toCanvas(shot.x2, shot.y2);
       const dx = hit.x - origin.x;
@@ -861,191 +893,161 @@ export function createShips(gl) {
       const len = Math.hypot(dx, dy);
       if (len < 0.5) continue;
       const ang = Math.atan2(dy, dx);
-      const col = ownerAccent(shooter.owner);
-      const light = ownerAccentLight(shooter.owner);
-      const f = clamp((age + 1) / 8, 0, 1);
+      const owner = ownerById.has(shot.shooter) ? ownerById.get(shot.shooter) : null;
+      const col = ownerAccent(owner);
+      const light = ownerAccentLight(owner);
+      const f = clamp((age + 1) / (SHOT_TRAVEL_TICKS + 1), 0, 1);
       const hx = origin.x + dx * f;
       const hy = origin.y + dy * f;
-      const backLen = Math.min(len * 0.8, 9 + 19 * f);
-      const fade = Math.max(0, 1 - age / SHOT_TICKS);
-      writeFx(
-        fxFront,
-        hx - Math.cos(ang) * backLen * 0.5,
-        hy - Math.sin(ang) * backLen * 0.5,
-        backLen * 0.5,
-        2.4,
-        ang,
-        1,
-        col,
-        0.52 * fade,
-        0.9,
-        0,
-      );
-      writeFx(
-        fxFront,
-        hx - Math.cos(ang) * backLen * 0.42,
-        hy - Math.sin(ang) * backLen * 0.42,
-        backLen * 0.42,
-        1.05,
-        ang,
-        1,
-        light,
-        0.92 * fade,
-        0.94,
-        0,
-      );
-      writeFx(fxFront, hx, hy, 3.1, 3.1, 0, 0, light, 0.72 * fade, 0.3, 0);
-      if (age >= 5) {
-        const impact = clamp((age - 5) / (SHOT_TICKS - 5), 0, 1);
+      const backLen = Math.min(len * 0.8, 10 + 20 * f);
+      const fade = age <= SHOT_TRAVEL_TICKS
+        ? 1
+        : Math.max(0, 1 - (age - SHOT_TRAVEL_TICKS) / (SHOT_TICKS - SHOT_TRAVEL_TICKS));
+      writeFx(fxFront, hx - Math.cos(ang) * backLen * 0.5, hy - Math.sin(ang) * backLen * 0.5,
+        backLen * 0.5, 3.0, ang, 1, col, 0.55 * fade, 0.92, 0);
+      writeFx(fxFront, hx - Math.cos(ang) * backLen * 0.5, hy - Math.sin(ang) * backLen * 0.5,
+        backLen * 0.5, 1.2, ang, 1, [1.0, 0.97, 0.88], 0.92 * fade, 0.96, 0);
+      writeFx(fxFront, hx, hy, 2.8, 2.8, 0, 0, [1.0, 0.95, 0.82], 0.72 * fade * (still ? 0.6 : 1), 0.25, 0);
+      if (!still && age <= 2) {
+        const mf = 1 - age / 3;
+        const ms = 3.2 + 2.0 * (1 - age / 3);
+        writeFx(fxFront, origin.x, origin.y, ms, ms, 0, 0, col, 0.45 * mf, 0.5, 0);
+      }
+      if (age >= SHOT_TRAVEL_TICKS) {
+        const impact = clamp(
+          (age - SHOT_TRAVEL_TICKS) / (SHOT_TICKS - SHOT_TRAVEL_TICKS),
+          0,
+          1,
+        );
         const ia = (1 - impact) * (1 - impact);
-        const flashSize = 4 + 7 * impact;
-        writeFx(fxFront, hit.x, hit.y, flashSize, flashSize, 0, 0, [1.0, 0.9, 0.68],
-          0.74 * ia, 0.3, 0);
-        const ringSize = (5 + 8 * impact) / 0.79;
-        writeFx(fxFront, hit.x, hit.y, ringSize, ringSize, 0, 2, col, 0.26 * ia, 0.09, 0);
-      }
-    }
-
-    // Ship deaths: white-hot point, side-colour fireball, shock ring, sparks
-    // and smoke. The event's seed makes every one a little different.
-    for (const event of events) {
-      if (frame.reducedMotion) break;
-      if (!event || event.type !== 'death') continue;
-      const age = tick - event.tick;
-      if (!Number.isFinite(age) || age < 0 || age > 86) continue;
-      const seed = Number.isFinite(Number(event.seed))
-        ? Number(event.seed)
-        : Number(event.bodyId) || 1;
-      const center = toCanvas(event.x, event.y);
-      const big = 0.78 + 0.42 * hash(seed, 3);
-      const fSlow = Math.min(1, age / 78);
-      const fade = Math.max(0, 1 - age / 84);
-      const col = ownerAccent(event.owner);
-      const light = ownerAccentLight(event.owner);
-
-      if (age < 14) {
-        const f = age / 14;
-        const size = (5 + 15 * Math.pow(f, 0.55)) * big;
-        writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          [1.0, 0.90, 0.70], 0.78 * Math.pow(1 - f, 1.5), 0.24, 0);
-      }
-      for (let k = 0; k < 3; k += 1) {
-        const a = hash(seed, k * 7 + 11) * TAU;
-        const drift = (2 + 7 * hash(seed, k * 7 + 14)) * fSlow * big;
-        const size = (8 + 14 * Math.sqrt(fSlow)) * big * (1 - 0.22 * k);
-        const cc =
-          k === 0
-            ? mixRgb(col, light, 0.25)
-            : k === 1
-              ? col
-              : mixRgb(col, [1.0, 0.45, 0.16], 0.35);
-        writeFx(
-          fxFront,
-          center.x + Math.cos(a) * drift,
-          center.y + Math.sin(a) * drift,
-          size,
-          size,
-          0,
-          0,
-          cc,
-          (0.42 - 0.07 * k) * Math.max(0, 1 - age / 60),
-          0.48,
-          0,
-        );
-      }
-      const ringR = (7 + 34 * Math.sqrt(fSlow) * big) / 0.79;
-      writeFx(fxFront, center.x, center.y, ringR, ringR, 0, 2,
-        age < 22 ? [1.0, 0.82, 0.52] : col, 0.42 * fade, 0.045, 0);
-      for (let k = 0; k < 10; k += 1) {
-        const a = hash(seed, 40 + k * 3) * TAU + (age / 60) * (k - 4) * 0.12;
-        const speed = (40 + hash(seed, 70 + k * 3) * 72) * big;
-        const travel = speed * Math.min(0.9, age / 60) * (1 - 0.18 * fSlow);
-        const cx = center.x + Math.cos(a) * travel;
-        const cy = center.y + Math.sin(a) * travel;
-        const len = (5 + 9 * (1 - fSlow)) * big;
-        writeFx(
-          fxFront,
-          cx - Math.cos(a) * len,
-          cy - Math.sin(a) * len,
-          len,
-          2.9,
-          a,
-          3,
-          k % 3 === 0 ? [1.0, 0.90, 0.66] : col,
-          0.62 * Math.max(0, 1 - age / 56),
-          0.6,
-          0.4,
-        );
-      }
-      if (age > 6) {
-        for (let k = 0; k < 3; k += 1) {
-          const a = hash(seed, 110 + k * 5) * TAU;
-          const rr = (4 + age * 0.38) * (0.4 + hash(seed, 120 + k) * 0.65);
-          const size = (11 + fSlow * 16) * big;
-          writeFx(
-            fxFront,
-            center.x + Math.cos(a) * rr,
-            center.y + Math.sin(a) * rr,
-            size,
-            size,
-            0,
-            0,
-            [0.26, 0.30, 0.43],
-            0.10 * Math.max(0, 1 - age / 84),
-            0.84,
-            0,
-          );
+        if (!still) {
+          writeFx(fxFront, hit.x, hit.y, 3.0 + 5.0 * impact, 3.0 + 5.0 * impact, 0, 0,
+            [1.0, 0.86, 0.62], 0.80 * ia, 0.3, 0);
+          writeFx(fxFront, hit.x, hit.y, 4.6 + 5.0 * impact, 1.15, ang, 1,
+            [1.0, 0.95, 0.82], 0.62 * ia, 0.5, 0);
+          writeFx(fxFront, hit.x, hit.y, 4.2 + 4.6 * impact, 1.05, ang + Math.PI / 2, 1,
+            [1.0, 0.95, 0.82], 0.48 * ia, 0.5, 0);
         }
       }
     }
 
-    // Wrecks: hull pieces tumbling and cooling white -> red, plus smoke.
+    // Ship deaths, under a second: a white-hot point, a side-colour burst, a
+    // few sparks, tumbling hull pieces (wrecks) and smoke. Side colours carry
+    // the burst and rings are rare and small, so a dozen deaths stay distinct
+    // and do not wash nearby hulls white; the big ring stack belongs to a
+    // planet falling.
+    for (const event of events) {
+      if (!event || event.type !== 'death') continue;
+      const age = tick - event.tick;
+      if (!Number.isFinite(age) || age < 0 || age > DEATH_TICKS) continue;
+      const seed = Number.isFinite(Number(event.seed))
+        ? Number(event.seed)
+        : Number(event.bodyId) || 1;
+      const center = toCanvas(event.x, event.y);
+      const big = 0.82 + 0.36 * hash(seed, 3);
+      const fSlow = Math.min(1, age / 46);
+      const fade = Math.max(0, 1 - age / DEATH_TICKS);
+      const col = ownerAccent(event.owner);
+      const light = ownerAccentLight(event.owner);
+      const spin = hash(seed, 5) * TAU;
+
+      if (!still && age < 5) {
+        const f = age / 5;
+        const size = (2.6 + 6.5 * Math.pow(f, 0.6)) * big;
+        writeFx(fxFront, center.x, center.y, size, size, 0, 0,
+          [1.0, 0.95, 0.84], 0.92 * Math.pow(1 - f, 1.8), 0.22, 0);
+      }
+      if (age < 12) {
+        const f = age / 12;
+        const size = (4.5 + 10 * Math.pow(f, 0.55)) * big;
+        const cc = mixRgb(col, light, 0.22);
+        writeFx(fxBack, center.x, center.y, size, size, 0, 0,
+          cc, 0.46 * Math.pow(1 - f, 1.5), 0.46, 0);
+      }
+      for (let k = 0; k < 2; k += 1) {
+        const delay = hash(seed, 23 + k) * 4;
+        if (age < delay) continue;
+        const local = Math.min(1, (age - delay) / (DEATH_TICKS - delay));
+        const a = spin + k * 2.6 + (hash(seed, 11 + k) - 0.5) * 1.1;
+        const drift = (3.0 + 7.0 * hash(seed, 17 + k)) * fSlow * big;
+        const size = (6.5 + 9.0 * Math.sqrt(local)) * big * (1 - 0.12 * k);
+        const cc = k === 0 ? col : mixRgb(col, light, 0.4);
+        writeFx(fxBack, center.x + Math.cos(a) * drift, center.y + Math.sin(a) * drift,
+          size, size, 0, 0, cc,
+          (0.34 - 0.08 * k) * Math.pow(1 - local, 1.4),
+          0.48, 0);
+      }
+      // Only a few deaths get a small shock ring; the big rings are for a
+      // planet falling, not for every ship.
+      if (hash(seed, 101) < 0.28) {
+        const ringR = (3.0 + 12.0 * Math.sqrt(fSlow) * big) / 0.79;
+        writeFx(fxFront, center.x, center.y, ringR, ringR, 0, 2,
+          light, 0.24 * fade, 0.045, 0);
+      }
+      const sparks = 6 + Math.floor(hash(seed, 31) * 4);
+      for (let k = 0; k < sparks; k += 1) {
+        const a = hash(seed, 40 + k * 3) * TAU;
+        const speed = (40 + hash(seed, 70 + k * 3) * 64) * big;
+        const travel = speed * Math.min(0.78, age / 60) * (1 - 0.25 * fSlow);
+        const cx = center.x + Math.cos(a) * travel;
+        const cy = center.y + Math.sin(a) * travel;
+        const len = (3.5 + 6 * (1 - fSlow)) * big;
+        writeFx(fxFront, cx - Math.cos(a) * len, cy - Math.sin(a) * len,
+          len, 2.0, a, 3,
+          k % 4 === 0 ? [1.0, 0.90, 0.66] : (k % 2 === 0 ? light : col),
+          0.52 * Math.max(0, 1 - age / 34) * (k % 4 === 0 ? flashScale : 1),
+          0.6, 0.4);
+      }
+      const smokeDir = hash(seed, 91) * TAU;
+      for (let k = 0; k < 2; k += 1) {
+        if (age < 8 + k * 4) continue;
+        const a = smokeDir + k * 1.7;
+        const rr = (3 + age * 0.28) * (0.6 + hash(seed, 95 + k) * 0.7);
+        const size = (9 + fSlow * 15) * big;
+        writeFx(fxBack, center.x + Math.cos(a) * rr, center.y + Math.sin(a) * rr,
+          size, size, 0, 0, [0.26, 0.30, 0.44], 0.16 * fade, 0.86, 0);
+      }
+    }
+
+    // Wrecks: a few tumbling hull plates cooling from white through orange to
+    // red, with a wisp of smoke. The count and drift come from the body.
     for (const body of bodies) {
       if (!body || body.state !== 'wreck') continue;
       const life = Math.max(1, Number(body.wreckLife) || 1);
       const progress = clamp((Number(body.wreckAge) || 0) / life, 0, 1);
-      const fade = Math.pow(1 - progress, 1.6);
+      const fade = Math.pow(1 - progress, 1.3);
       if (fade <= 0.02) continue;
       const center = toCanvas(body.x, body.y);
       const col = ownerAccent(body.owner);
       const light = ownerAccentLight(body.owner);
-      const spin = (Number(body.wreckSpin) || 0) * 0.6;
+      const seed = Number.isFinite(Number(body.seed)) ? Number(body.seed) : body.id * 131;
+      const spin = Number(body.wreckSpin) || 0;
       const scale = clamp(Number(body.scale) || 1, 0.5, 1.2);
-      for (let k = 0; k < 4; k += 1) {
-        const a = k * (TAU / 4) + body.id * 0.61 + (body.wreckAge || 0) * spin * 0.35;
-        const dist = (3.2 + progress * 7.5) * scale;
-        const cx = center.x + Math.cos(a) * dist;
-        const cy = center.y + Math.sin(a) * dist;
-        const ang = a + spin;
-        const len = (4.6 + 2.8 * (1 - progress)) * scale;
+      const pieces = 3 + Math.floor(hash(seed, 3) * 3);
+      for (let k = 0; k < pieces; k += 1) {
+        const a0 = hash(seed, 11 + k * 7) * TAU;
+        const dist = (2.0 + (4.5 + hash(seed, 13 + k * 7) * 5.0) * Math.sqrt(progress)) * scale;
+        const cx = center.x + Math.cos(a0) * dist;
+        const cy = center.y + Math.sin(a0) * dist;
+        const ang = a0 + spin * (0.45 + progress * 1.1) * (0.7 + hash(seed, 15 + k * 7) * 0.6);
+        const len = (2.6 + hash(seed, 17 + k * 7) * 2.4) * (1 - 0.3 * progress) * scale;
+        const wid = len * (0.45 + hash(seed, 19 + k * 7) * 0.35);
         const cc =
-          progress < 0.35
-            ? mixRgb(light, [1.0, 0.94, 0.80], 0.5)
+          progress < 0.3
+            ? mixRgb([1.0, 0.96, 0.86], light, progress / 0.3)
             : progress < 0.7
-              ? mixRgb([1.0, 0.72, 0.36], col, (progress - 0.35) / 0.35)
-              : mixRgb(col, [0.55, 0.08, 0.04], (progress - 0.7) / 0.3);
-        writeFx(
-          fxFront,
-          cx - Math.cos(ang) * len * 0.5,
-          cy - Math.sin(ang) * len * 0.5,
-          len * 0.5,
-          1.9 * scale,
-          ang,
-          3,
-          cc,
-          fade * (0.85 - 0.12 * k),
-          0.55,
-          0.35,
-        );
+              ? mixRgb(light, col, (progress - 0.3) / 0.4)
+              : mixRgb(col, [0.72, 0.13, 0.06], (progress - 0.7) / 0.3);
+        writeFx(fxFront, cx, cy, len, wid, ang, 4, cc,
+          fade * (0.9 - 0.1 * k), 0.5, 0, 0);
       }
-      const smokeSize = (7 + progress * 13) * scale;
-      writeFx(fxFront, center.x, center.y, smokeSize, smokeSize, 0, 0,
-        [0.24, 0.28, 0.40], 0.10 * fade, 0.86, 0);
+      const smokeSize = (6 + progress * 13) * scale;
+      writeFx(fxBack, center.x, center.y, smokeSize, smokeSize, 0, 0,
+        [0.26, 0.30, 0.44], 0.14 * fade, 0.86, 0);
     }
 
     // A small flare where a new ship rises, and a soft ring when a fleet leaves.
     for (const event of events) {
-      if (frame.reducedMotion) break;
       if (!event) continue;
       const age = tick - event.tick;
       if (!Number.isFinite(age) || age < 0) continue;
@@ -1066,10 +1068,11 @@ export function createShips(gl) {
     }
 
     if (frame.warm) {
-      for (const target of [fxBack, fxFront]) {
-        for (let kind = 0; kind < 4; kind += 1) {
-          writeFx(target, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
-        }
+      for (let kind = 0; kind < FX_KINDS; kind += 1) {
+        writeFx(fxBack, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
+      }
+      for (let kind = 0; kind < FX_KINDS; kind += 1) {
+        writeFx(fxFront, -10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
       }
     }
   }
