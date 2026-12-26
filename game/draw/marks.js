@@ -11,12 +11,35 @@
  *   state, flight, view, camera, tick, reducedMotion, width, height,
  * }
  *
- * Everything is drawn in the same 1280x720 logical space as render.js and the
- * WebGL look, then transformed by the camera so a close-up stays sharp. Badge
- * placement is pure and deterministic (layoutMarks): planet badges sit at a
- * world's edge, every badge avoids every other badge, the HUD and the worlds,
- * and the phone's labelScale keeps numbers at a readable size. The drag is
- * drawn after everything else, so it always wins.
+ * The visual language is simple enough to read in a fight on a phone:
+ *
+ *   - a round pill at a world's rim is how many ships orbit there;
+ *   - a pointed pennant with one chevron is a friendly fleet on its way;
+ *   - a pointed pennant with two chevrons, a tinted body and an inward pip is
+ *     a hostile fleet or a hostile force attacking a world;
+ *   - a bright white-rimmed pill on the drag line is how many ships an order
+ *     will launch.
+ *
+ * Every badge carries its owner's shape and colour (circle for side 0,
+ * hexagon for side 1, dashed grey for neutral), so ownership survives without
+ * colour. Rings and arcs belong to the map and transform through the camera;
+ * badges and the score keep a constant screen size anchored to the camera so
+ * close-ups stay sharp, aligned and unclipped.
+ *
+ * Planet counts and attack badges are placed purely and deterministically
+ * (layoutMarks): they avoid each other, the HUD, the worlds, other worlds'
+ * orbits at normal phone scales, and the canvas edge, and they never move
+ * aside for a flying fleet. The live picture caps labelScale at 1.4 (page.js
+ * caps it too); the direct layoutMarks API still accepts up to 2.5 for
+ * renderer tests, like render.js. A displaced count badge is tied back to its
+ * world by a quiet owner-coloured thread.
+ *
+ * A flying fleet's number is different: it keeps one fixed offset from the
+ * rules fleet's own position through the whole flight, easing none, dodging
+ * nothing, and passes straight over worlds, planet badges, other fleet
+ * numbers and the HUD. When the fleet lands, its flying number disappears and
+ * the planet/attack badge takes over. The drag is drawn after everything
+ * else, so it always wins.
  */
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
@@ -33,7 +56,6 @@ import {
   SIDE_NAMES,
   PLANET_DRAW_SCALE,
   NEUTRAL,
-  NEUTRAL_DARK,
   TEXT,
   TEXT_MUTED,
   OUTLINE,
@@ -42,25 +64,78 @@ import {
   DEFENSE_TRACK,
   SOURCE_HIGHLIGHT,
   TARGET_HIGHLIGHT,
-  POINTER_LINE,
 } from '../theme.js';
 
 const TAU = Math.PI * 2;
 const LABEL_SCALE_MIN = 1;
-const LABEL_SCALE_MAX = 2.5;
+const LABEL_SCALE_MAX = 1.4;
+const LAYOUT_SCALE_MAX = 2.5;
 const LABEL_EDGE_MARGIN = 4;
 const LABEL_GAP = 2;
-const LABEL_DIRECTIONS = 16;
+const HOLD_GAP = 0.25;
+const LABEL_DIRECTIONS = 24;
 const LABEL_RINGS = 6;
-const LABEL_RINGS_LARGE = 12;
+const LABEL_RINGS_LARGE = 10;
+const LABEL_RINGS_HUGE = 14;
 const LABEL_FIRST_RING_STEP = 12;
 const LABEL_RING_STEP = 14;
 const LABEL_RING_GROWTH = 6;
-const LABEL_DIRECTION_OFFSETS = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8];
+const LABEL_DIRECTION_OFFSETS = [
+  0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8, 9, -9, 10, -10,
+  11, -11, 12,
+];
+const GRID_SEARCH_OFFSETS = (() => {
+  const offsets = [];
+  for (let dy = -32; dy <= 32; dy += 1) {
+    for (let dx = -32; dx <= 32; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      offsets.push({ dx, dy, d: dx * dx + dy * dy });
+    }
+  }
+  offsets.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx);
+  return offsets;
+})();
+const LOCAL_GRID_OFFSETS = (() => {
+  const offsets = [];
+  for (let dy = -8; dy <= 8; dy += 1) {
+    for (let dx = -8; dx <= 8; dx += 1) {
+      offsets.push({ dx, dy, d: dx * dx + dy * dy });
+    }
+  }
+  offsets.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx);
+  return offsets;
+})();
 
-const PLANET_BADGE = { height: 28, size: 18, paddingX: 8, gap: 0.12 };
-const ATTACK_BADGE = { height: 27, size: 17, paddingX: 8, gap: 0.12 };
-const FLEET_BADGE = { height: 27, size: 16.5, paddingX: 7, gap: 0.12 };
+const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
+const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
+// A flying fleet's badge centre sits this far above the rules fleet's own
+// position, in logical pixels at labelScale 1. It is the same vector for the
+// whole flight: no obstacle search, no side picking, no clamp, no easing.
+const FLEET_BADGE_OFFSET = { x: 0, y: -26 };
+
+const TAG_POINT = 0.3;
+const MARKER_RADIUS = 0.27;
+const MARKER_GAP = 0.16;
+const THREAT_ICON_WIDTH = 0.44;
+const THREAT_ICON_GAP = 0.14;
+const POINTER_PIP_LENGTH = 4.5;
+const PLANET_EDGE_CLEAR = 22;
+const DEFENSE_RING_OFFSET = 10.2;
+const THREAT_RING_OFFSET = 17.4;
+export const EASE_PER_TICK = 6;
+const RETURN_PER_TICK = 2.5;
+const FLEET_CLEAR_RADIUS = 24;
+const FLEET_SIDE_TILT = 0.55;
+const FLEET_SIDE_MIN = 0.12;
+const MEMORY_TTL_TICKS = 600;
+const HUD_NAME_BASE = 18;
+const HUD_COUNT_BASE = 14;
+const HUD_ICON_RADIUS = 9;
+const HUD_GAP = 7;
+const HUD_LEAD_BASE = 13.5;
+const WARN_COLOR = '#ffe5ae';
 
 // A small geometric stroke alphabet, drawn by hand so numbers and words never
 // depend on a font being installed. Coordinates run x 0..0.56, y 0..1.
@@ -167,10 +242,10 @@ function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
 }
 
-function sanitizeLabelScale(value) {
+function sanitizeLabelScale(value, max = LABEL_SCALE_MAX) {
   const scale = Number(value);
   if (!Number.isFinite(scale)) return 1;
-  return clamp(scale, LABEL_SCALE_MIN, LABEL_SCALE_MAX);
+  return clamp(scale, LABEL_SCALE_MIN, max);
 }
 
 function countText(value) {
@@ -185,10 +260,6 @@ function ownerColor(owner) {
 
 function ownerLight(owner) {
   return owner === 0 || owner === 1 ? SIDE_COLORS_LIGHT[owner] : TEXT_MUTED;
-}
-
-function ownerDark(owner) {
-  return owner === 0 || owner === 1 ? SIDE_COLORS_DARK[owner] : NEUTRAL_DARK;
 }
 
 function ownerShape(owner) {
@@ -222,47 +293,72 @@ function rectsOverlap(a, b, gap = 0) {
   );
 }
 
-function rectOverlapArea(a, b) {
-  const width = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
-  if (width <= 0) return 0;
-  const height = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
-  return height > 0 ? width * height : 0;
+function circleRectOverlap(circle, rect, gap = 0) {
+  const nx = clamp(circle.x, rect.minX, rect.maxX);
+  const ny = clamp(circle.y, rect.minY, rect.maxY);
+  const dx = nx - circle.x;
+  const dy = ny - circle.y;
+  const radius = circle.r + gap;
+  return dx * dx + dy * dy < radius * radius;
 }
 
-function canvasRectFits(rect, bounds) {
+function circleIntersectsRect(circle, rect) {
+  return circleRectOverlap(circle, rect, 0);
+}
+
+function rectFitsBounds(rect, bounds) {
+  const eps = 1;
   return (
-    rect.minX >= bounds.minX + LABEL_EDGE_MARGIN &&
-    rect.minY >= bounds.minY + LABEL_EDGE_MARGIN &&
-    rect.maxX <= bounds.maxX - LABEL_EDGE_MARGIN &&
-    rect.maxY <= bounds.maxY - LABEL_EDGE_MARGIN
+    rect.minX >= bounds.minX - eps &&
+    rect.minY >= bounds.minY - eps &&
+    rect.maxX <= bounds.maxX + eps &&
+    rect.maxY <= bounds.maxY + eps
   );
 }
 
-function outsideCanvasArea(rect, bounds) {
-  const insideWidth = Math.max(
-    0,
-    Math.min(rect.maxX, bounds.maxX) - Math.max(rect.minX, bounds.minX),
+function supportAtAngle(halfWidth, halfHeight, angle) {
+  return (
+    Math.abs(Math.cos(angle)) * halfWidth +
+    Math.abs(Math.sin(angle)) * halfHeight
   );
-  const insideHeight = Math.max(
-    0,
-    Math.min(rect.maxY, bounds.maxY) - Math.max(rect.minY, bounds.minY),
-  );
-  const area = (rect.maxX - rect.minX) * (rect.maxY - rect.minY);
-  return area - insideWidth * insideHeight;
 }
 
-function badgeMetrics(text, spec, labelScale) {
+function badgeMetrics(text, spec, labelScale, kind = 'planet') {
   const size = spec.size * labelScale;
   const height = spec.height * labelScale;
   const paddingX = spec.paddingX * labelScale;
-  const markerRadius = size * 0.34;
-  const markerGap = size * 0.24;
+  const markerRadius = size * MARKER_RADIUS;
+  const markerGap = size * MARKER_GAP;
   const textWidth = glyphWidth(text, size, spec.gap);
+  const pointed =
+    kind === 'fleet' || kind === 'hostile-fleet' || kind === 'attack';
+  const tagPoint = pointed ? height * TAG_POINT : 0;
+  const chevrons =
+    kind === 'attack' || kind === 'hostile-fleet'
+      ? 2
+      : kind === 'fleet'
+        ? 1
+        : 0;
+  const threatIcon =
+    chevrons > 0 ? size * THREAT_ICON_WIDTH : 0;
+  const threatGap =
+    chevrons > 0 ? size * THREAT_ICON_GAP : 0;
+  const contentWidth =
+    paddingX * 2 +
+    markerRadius * 2 +
+    markerGap +
+    textWidth +
+    threatGap +
+    threatIcon;
   const width = Math.max(
     height,
-    paddingX * 2 + markerRadius * 2 + markerGap + textWidth,
+    tagPoint * 2 + contentWidth,
   );
-  const halfDiagonal = Math.hypot(width / 2, height / 2);
+  const pip =
+    kind === 'attack' || kind === 'hostile-fleet'
+      ? POINTER_PIP_LENGTH * labelScale
+      : 0;
+  const halfDiagonal = Math.hypot(width / 2, height / 2) + pip * 0.5;
   return {
     size,
     height,
@@ -271,8 +367,34 @@ function badgeMetrics(text, spec, labelScale) {
     markerRadius,
     markerGap,
     textWidth,
+    tagPoint,
+    threatIcon,
+    threatGap,
+    chevrons,
+    pip,
     halfDiagonal,
   };
+}
+
+function sanitizeCamera(camera) {
+  if (!camera || typeof camera !== 'object') {
+    return { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
+  }
+  const x = Number(camera.x);
+  const y = Number(camera.y);
+  const width = Number(camera.width);
+  const height = Number(camera.height);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
+  }
+  return { x, y, width, height };
 }
 
 export function planetVisuals(state) {
@@ -292,6 +414,7 @@ export function planetVisuals(state) {
       center,
       radius,
       extent,
+      clearRadius: radius + PLANET_EDGE_CLEAR,
       owner: planet.owner === 0 || planet.owner === 1 ? planet.owner : null,
     };
     list.push(info);
@@ -304,18 +427,24 @@ function attackersByPlanet(state) {
   const map = new Map();
   for (const planet of state.planets) map.set(planet.id, []);
   for (const fleet of state.fleets || []) {
-    if (!fleet || !(fleet.count > 0) || fleet.planet === null) continue;
+    if (!fleet || !(fleet.count > 0)) continue;
     if (fleet.owner !== 0 && fleet.owner !== 1) continue;
-    const planet = state.planets.find((p) => p.id === fleet.planet);
+    const atPlanet = fleet.planet !== null && fleet.planet !== undefined;
+    const inFlight = fleet.planet === null && fleet.target !== null && fleet.target !== undefined;
+    if (!atPlanet && !inFlight) continue;
+    const planetId = atPlanet ? fleet.planet : fleet.target;
+    const planet = state.planets.find((p) => p.id === planetId);
     if (!planet || planet.owner === fleet.owner) continue;
     const list = map.get(planet.id);
     if (!list) continue;
     let group = list.find((entry) => entry.owner === fleet.owner);
     if (!group) {
-      group = { owner: fleet.owner, count: 0 };
+      group = { owner: fleet.owner, count: 0, inbound: 0, landed: 0 };
       list.push(group);
     }
     group.count += fleet.count;
+    if (atPlanet) group.landed += fleet.count;
+    else group.inbound += fleet.count;
   }
   return map;
 }
@@ -362,13 +491,9 @@ function fleetClusters(flight, state) {
 // The score strip layout in 1280x720 logical space. Kept pure so both the
 // badge layout (which avoids it) and the draw pass agree on its rectangles.
 export function hudLayout(state, labelScale) {
-  const ls = sanitizeLabelScale(labelScale);
+  const ls = sanitizeLabelScale(labelScale, LAYOUT_SCALE_MAX);
   const margin = 16 * ls;
-  const top = 10 * ls;
-  const nameBase = 17;
-  const countBase = 14;
-  const iconR = 6.5;
-  const gap = 9;
+  const top = 9 * ls;
 
   let planets = [0, 0];
   let ships = [0, 0];
@@ -385,10 +510,10 @@ export function hudLayout(state, labelScale) {
   const leftCount = `${planets[0]} PLANETS · ${ships[0]} SHIPS`;
   const rightCount = `${ships[1]} SHIPS · ${planets[1]} PLANETS`;
 
-  let nameSize = nameBase * ls;
-  let countSize = countBase * ls;
-  let iconSize = iconR * ls;
-  let gapSize = gap * ls;
+  let nameSize = HUD_NAME_BASE * ls;
+  let countSize = HUD_COUNT_BASE * ls;
+  let iconSize = HUD_ICON_RADIUS * ls;
+  let gapSize = HUD_GAP * ls;
 
   const measureSide = (name, count) => {
     const nameW = glyphWidth(name, nameSize, 0.14);
@@ -400,30 +525,34 @@ export function hudLayout(state, labelScale) {
     };
   };
 
-  const barMax = 190 * ls;
-  const sideGap = 10 * ls;
+  const barMax = 200 * ls;
+  const sideGap = 12 * ls;
+  const minBar = 90 * ls;
   let side = measureSide(leftName, leftCount);
   let right = measureSide(rightName, rightCount);
-  let available = VIEW_WIDTH - margin * 2 - sideGap * 2;
-  let totalNeeded = side.total + right.total + barMax;
-  if (totalNeeded > available) {
-    const fit = Math.max(0.5, (available - 90 * ls) / Math.max(1, side.total + right.total));
+  const halfSpace = (VIEW_WIDTH - margin * 2) / 2 - sideGap;
+  const maxSideForBar = Math.max(1, halfSpace - minBar / 2);
+  const maxSide = Math.max(side.total, right.total);
+  if (maxSide > maxSideForBar) {
+    const fit = Math.max(0.5, maxSideForBar / maxSide);
     nameSize *= fit;
     countSize *= fit;
     iconSize *= fit;
     gapSize *= fit;
     side = measureSide(leftName, leftCount);
     right = measureSide(rightName, rightCount);
-    available = VIEW_WIDTH - margin * 2 - sideGap * 2;
   }
-  const barW = Math.max(60 * ls, Math.min(barMax, available - side.total - right.total - 8 * ls));
+  const centerX = VIEW_WIDTH / 2;
+  const leftEnd = margin + side.total;
+  const rightStart = VIEW_WIDTH - margin - right.total;
+  const barRoom = Math.max(0, Math.min(centerX - leftEnd, rightStart - centerX) - sideGap);
+  const barW = Math.max(60 * ls, Math.min(barMax, barRoom * 2));
   const rowH = Math.max(nameSize, countSize, iconSize * 2);
   const barH = 6 * ls;
-  const leadSize = 12 * ls;
-  const barY = top;
-  const leadY = barY + barH + 5 * ls;
-  const height = Math.max(top + rowH + 6 * ls, leadY + leadSize + 6 * ls);
-  const centerX = VIEW_WIDTH / 2;
+  const barY = top + (rowH - barH) / 2;
+  const leadSize = HUD_LEAD_BASE * ls;
+  const leadY = barY + barH + 3 * ls;
+  const height = Math.max(top + rowH + 5 * ls, leadY + leadSize + 5 * ls);
   const barX = centerX - barW / 2;
   const leftIconX = margin + iconSize;
   const leftNameX = margin + iconSize * 2 + gapSize;
@@ -433,10 +562,15 @@ export function hudLayout(state, labelScale) {
   const rightCountX = rightNameX - right.nameW - gapSize;
   const nameTop = top + (rowH - nameSize) / 2;
   const countTop = top + (rowH - countSize) / 2;
+  const underlineY = top + rowH + 1.5 * ls;
 
   const leftPower = planets[0] * 4 + ships[0];
   const rightPower = planets[1] * 4 + ships[1];
-  const leadText = leftPower > rightPower ? `${leftName} LEAD` : rightPower > leftPower ? `${rightName} LEADS` : 'EVEN';
+  const leader = leftPower > rightPower ? 0 : rightPower > leftPower ? 1 : null;
+  const leadText =
+    leader === 0 ? `${leftName} LEAD` : leader === 1 ? `${rightName} LEADS` : 'EVEN';
+  const leadW = glyphWidth(leadText, leadSize, 0.12);
+  const centerHalf = Math.max(barW, leadW) / 2 + 8 * ls;
 
   return {
     labelScale: ls,
@@ -455,8 +589,13 @@ export function hudLayout(state, labelScale) {
     leadSize,
     leadY,
     leadText,
+    leadW,
+    leader,
+    underlineY,
     leftPower,
     rightPower,
+    leftEnd,
+    rightStart,
     leftIconX,
     leftNameX,
     leftCountX,
@@ -472,156 +611,981 @@ export function hudLayout(state, labelScale) {
     side,
     right,
     rects: [
-      { minX: 0, minY: 0, maxX: leftCountX + side.countW + 8, maxY: height },
-      { minX: rightCountX - 8, minY: 0, maxX: VIEW_WIDTH, maxY: height },
-      { minX: barX - 8, minY: 0, maxX: barX + barW + 8, maxY: height },
+      { minX: 0, minY: 0, maxX: leftEnd + 4 * ls, maxY: height },
+      { minX: rightStart - 4 * ls, minY: 0, maxX: VIEW_WIDTH, maxY: height },
+      {
+        minX: Math.max(0, centerX - centerHalf + 4 * ls),
+        minY: 0,
+        maxX: Math.min(VIEW_WIDTH, centerX + centerHalf - 4 * ls),
+        maxY: height,
+      },
     ],
   };
 }
 
-function labelCandidatePositions(label, labelScale) {
-  const halfDiagonal = Math.hypot(label.width / 2, label.height / 2);
-  const nextClear = label.clearRadius + halfDiagonal + 6;
-  const ringDistances = [label.baseDistance];
-  let distance = Math.max(label.baseDistance + LABEL_FIRST_RING_STEP, nextClear);
-  const ringCount = labelScale > 1 ? LABEL_RINGS_LARGE : LABEL_RINGS;
+function* labelCandidatePositions(label, labelScale) {
+  const stepScale = Math.max(1, labelScale);
+  const halfWidth = label.width / 2;
+  const halfHeight = label.height / 2;
+  const baseClear =
+    label.baseClear !== undefined
+      ? label.baseClear
+      : Math.max(
+          0,
+          label.baseDistance - supportAtAngle(halfWidth, halfHeight, label.baseAngle),
+        );
+  const ringDistances = [baseClear];
+  let distance = Math.max(
+    baseClear + LABEL_FIRST_RING_STEP * stepScale,
+    (label.clearRadius || 0) + 6 * stepScale,
+  );
+  const ringCount =
+    labelScale >= 2
+      ? LABEL_RINGS_HUGE
+      : labelScale > 1
+        ? LABEL_RINGS_LARGE
+        : LABEL_RINGS;
   for (let ring = 1; ring < ringCount; ring += 1) {
     ringDistances.push(distance);
-    distance += LABEL_RING_STEP + ring * LABEL_RING_GROWTH;
+    distance += (LABEL_RING_STEP + ring * LABEL_RING_GROWTH) * stepScale;
   }
   const angleStep = TAU / LABEL_DIRECTIONS;
-  const positions = [];
   for (let ring = 0; ring < ringDistances.length; ring += 1) {
     const ringDistance = ringDistances[ring];
     for (const offset of LABEL_DIRECTION_OFFSETS) {
       if (ring === 0 && offset === 0) {
-        positions.push({ x: label.preferred.x, y: label.preferred.y });
+        yield { x: label.preferred.x, y: label.preferred.y };
         continue;
       }
       const angle = label.baseAngle + offset * angleStep;
-      positions.push({
-        x: label.anchor.x + Math.cos(angle) * ringDistance,
-        y: label.anchor.y + Math.sin(angle) * ringDistance,
-      });
+      const support = supportAtAngle(halfWidth, halfHeight, angle);
+      const radius = ringDistance + support;
+      yield {
+        x: label.anchor.x + Math.cos(angle) * radius,
+        y: label.anchor.y + Math.sin(angle) * radius,
+      };
     }
   }
-  return positions;
 }
 
-function labelFallbackScore(rect, obstacles, bounds) {
-  let score = canvasRectFits(rect, bounds)
-    ? 0
-    : 1e9 + outsideCanvasArea(rect, bounds) * 1e6;
-  for (const obstacle of obstacles) score += rectOverlapArea(rect, obstacle);
-  return score;
+function obstacleHitsRect(obstacle, rect, gap = 0) {
+  if (obstacle.kind === 'circle') return circleRectOverlap(obstacle, rect, gap);
+  return rectsOverlap(rect, obstacle, gap);
+}
+
+function obstacleIsOwn(label, obstacle) {
+  if (!label) return false;
+  if (
+    obstacle.planetId !== undefined &&
+    label.ownPlanetId !== undefined &&
+    obstacle.planetId === label.ownPlanetId
+  ) {
+    return true;
+  }
+  if (
+    obstacle.fleetId !== undefined &&
+    label.ownFleetId !== undefined &&
+    obstacle.fleetId === label.ownFleetId
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function freeSpotFits(rect, obstacles, bounds, label = null, gapOverride = null) {
+  if (!rectFitsBounds(rect, bounds)) return false;
+  if (label && label.clearRadius > 0 && label.anchor) {
+    if (
+      circleRectOverlap(
+        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius + 0.25 },
+        rect,
+        0,
+      )
+    ) {
+      return false;
+    }
+  }
+  const gap =
+    gapOverride !== null && gapOverride !== undefined
+      ? gapOverride
+      : LABEL_GAP + 0.5 * (label && label.labelScale ? label.labelScale : 1);
+  for (const obstacle of obstacles) {
+    if (obstacleIsOwn(label, obstacle)) continue;
+    if (obstacle.fleetAnchor && label && label.target !== 'fleet') continue;
+    if (obstacleHitsRect(obstacle, rect, gap)) return false;
+  }
+  return true;
+}
+
+function badgeHoldGap(label) {
+  return LABEL_GAP + 5 * (label && label.labelScale ? label.labelScale : 1);
+}
+
+function holdSpotFits(rect, obstacles, bounds, label) {
+  if (!rectFitsBounds(rect, bounds)) return false;
+  if (label && label.clearRadius > 0 && label.anchor) {
+    if (
+      circleRectOverlap(
+        { x: label.anchor.x, y: label.anchor.y, r: label.clearRadius + 0.25 },
+        rect,
+        0,
+      )
+    ) {
+      return false;
+    }
+  }
+  const normalGap = LABEL_GAP + 0.5 * (label && label.labelScale ? label.labelScale : 1);
+  const badgeGap = badgeHoldGap(label);
+  for (const obstacle of obstacles) {
+    if (obstacleIsOwn(label, obstacle)) continue;
+    if (obstacle.fleetAnchor && label && label.target !== 'fleet') continue;
+    if (obstacleHitsRect(obstacle, rect, obstacle.badge ? badgeGap : normalGap)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findFreeGridSpot(label, obstacles, bounds) {
+  const scale = label.labelScale || 1;
+  const step = Math.max(10, 8 * scale);
+  const halfW = label.width / 2;
+  const halfH = label.height / 2;
+  const anchorX = clamp(
+    label.anchor.x,
+    bounds.minX + halfW,
+    Math.max(bounds.minX + halfW, bounds.maxX - halfW),
+  );
+  const anchorY = clamp(
+    label.anchor.y,
+    bounds.minY + halfH,
+    Math.max(bounds.minY + halfH, bounds.maxY - halfH),
+  );
+  for (const offset of GRID_SEARCH_OFFSETS) {
+    const x = anchorX + offset.dx * step;
+    const y = anchorY + offset.dy * step;
+    const rect = rectFromCenter(x, y, label.width, label.height);
+    if (freeSpotFits(rect, obstacles, bounds, label)) return { x, y };
+  }
+  return null;
+}
+
+function finalizePlacement(label, x, y, obstacles, side = undefined) {
+  const placed = {
+    ...label,
+    x,
+    y,
+    rect: rectFromCenter(x, y, label.width, label.height),
+  };
+  if (label.target === 'fleet' && side !== undefined) placed.side = side;
+  const dxAnchor = x - label.anchor.x;
+  const dyAnchor = y - label.anchor.y;
+  const anchorDistance = Math.hypot(dxAnchor, dyAnchor);
+  const nearestEdge =
+    anchorDistance -
+    supportAtAngle(
+      label.width / 2,
+      label.height / 2,
+      Math.atan2(dyAnchor, dxAnchor),
+    );
+  placed.displaced =
+    nearestEdge > (label.clearRadius || 0) + 8 * (label.labelScale || 1);
+  obstacles.push({ kind: 'rect', ...placed.rect, badge: true });
+  return placed;
+}
+
+function clampLabelPosition(label, x, y, bounds) {
+  const halfWidth = label.width / 2;
+  const halfHeight = label.height / 2;
+  const minX = bounds.minX + halfWidth;
+  const maxX = bounds.maxX - halfWidth;
+  const minY = bounds.minY + halfHeight;
+  const maxY = bounds.maxY - halfHeight;
+  return {
+    x: maxX >= minX ? clamp(x, minX, maxX) : (bounds.minX + bounds.maxX) / 2,
+    y: maxY >= minY ? clamp(y, minY, maxY) : (bounds.minY + bounds.maxY) / 2,
+  };
 }
 
 function placeLabels(labels, obstacles, bounds) {
   const placements = [];
   for (const label of labels) {
-    const candidates = labelCandidatePositions(label, label.labelScale);
-    let chosen = candidates[0];
-    let bestScore = Infinity;
-    let found = false;
-    for (const candidate of candidates) {
+    let found = null;
+    for (const candidate of labelCandidatePositions(label, label.labelScale)) {
       const rect = rectFromCenter(candidate.x, candidate.y, label.width, label.height);
-      let fits = canvasRectFits(rect, bounds);
-      if (fits) {
-        for (const obstacle of obstacles) {
-          if (rectsOverlap(rect, obstacle, LABEL_GAP)) {
-            fits = false;
-            break;
-          }
-        }
-      }
-      if (fits) {
-        chosen = candidate;
-        found = true;
+      if (freeSpotFits(rect, obstacles, bounds, label)) {
+        found = candidate;
         break;
       }
-      const score = labelFallbackScore(rect, obstacles, bounds);
-      if (score < bestScore) {
-        bestScore = score;
-        chosen = candidate;
-      }
     }
-    const halfWidth = label.width / 2;
-    const halfHeight = label.height / 2;
-    const minX = bounds.minX + LABEL_EDGE_MARGIN + halfWidth;
-    const maxX = bounds.maxX - LABEL_EDGE_MARGIN - halfWidth;
-    const minY = bounds.minY + LABEL_EDGE_MARGIN + halfHeight;
-    const maxY = bounds.maxY - LABEL_EDGE_MARGIN - halfHeight;
-    const x = maxX >= minX ? clamp(chosen.x, minX, maxX) : (bounds.minX + bounds.maxX) / 2;
-    const y = maxY >= minY ? clamp(chosen.y, minY, maxY) : (bounds.minY + bounds.maxY) / 2;
-    const placed = { ...label, x, y, rect: rectFromCenter(x, y, label.width, label.height) };
-    obstacles.push(placed.rect);
-    placements.push(placed);
-    void found;
+    const chosen =
+      found ||
+      findFreeGridSpot(label, obstacles, bounds) || {
+        x: label.preferred.x,
+        y: label.preferred.y,
+      };
+    const position = clampLabelPosition(label, chosen.x, chosen.y, bounds);
+    placements.push(finalizePlacement(label, position.x, position.y, obstacles));
   }
   return placements;
 }
 
-export function layoutMarks({
+function labelKey(label) {
+  if (label.target === 'planet') return `p:${label.planetId}`;
+  if (label.target === 'attack') return `a:${label.planetId}:${label.owner}`;
+  if (label.target === 'fleet') return `f:${label.fleetId}`;
+  return `${label.target}:${label.planetId ?? label.fleetId ?? 0}`;
+}
+
+function sideComponent(label, ox, oy) {
+  const heading = Number.isFinite(label.heading)
+    ? label.heading
+    : label.baseAngle - Math.PI;
+  const fx = Number.isFinite(label.headingCos)
+    ? label.headingCos
+    : Math.cos(heading);
+  const fy = Number.isFinite(label.headingSin)
+    ? label.headingSin
+    : Math.sin(heading);
+  const len = Math.hypot(ox, oy);
+  if (!(len > 1e-6)) return 0;
+  return (fx * oy - fy * ox) / len;
+}
+
+function allowedBySide(label, ox, oy, side) {
+  if (label.target !== 'fleet') return true;
+  return sideComponent(label, ox, oy) * side >= FLEET_SIDE_MIN;
+}
+
+function labelWithSide(label, side) {
+  if (label.target !== 'fleet' || !label.sideParams) return label;
+  const params = label.sideParams[side > 0 ? 1 : -1];
+  if (!params) return label;
+  return {
+    ...label,
+    baseAngle: params.baseAngle,
+    baseDistance: params.baseDistance,
+    baseClear: params.baseClear,
+    preferred: params.preferred,
+  };
+}
+
+function* candidateOffsets(label, side) {
+  const source = labelWithSide(label, side);
+  for (const position of labelCandidatePositions(source, label.labelScale)) {
+    const ox = position.x - label.anchor.x;
+    const oy = position.y - label.anchor.y;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    yield { x: ox, y: oy };
+  }
+}
+
+function limitOffsetStep(previous, target, maxStep) {
+  const dx = target.x - previous.x;
+  const dy = target.y - previous.y;
+  const len = Math.hypot(dx, dy);
+  if (!(len > maxStep) || len === 0) return { x: target.x, y: target.y };
+  const scale = maxStep / len;
+  return { x: previous.x + dx * scale, y: previous.y + dy * scale };
+}
+
+function wrapAngle(angle) {
+  let value = angle % TAU;
+  if (value > Math.PI) value -= TAU;
+  if (value <= -Math.PI) value += TAU;
+  return value;
+}
+
+function stepOffsetToward(previous, targetOffset, maxStep) {
+  const r0 = Math.hypot(previous.x, previous.y);
+  const r1 = Math.hypot(targetOffset.x, targetOffset.y);
+  if (r0 < 1e-3) return limitOffsetStep(previous, targetOffset, maxStep);
+  const a0 = Math.atan2(previous.y, previous.x);
+  const a1 = Math.atan2(targetOffset.y, targetOffset.x);
+  const da = wrapAngle(a1 - a0);
+  const maxArc = maxStep / Math.max(r0, 1);
+  const na = a0 + clamp(da, -maxArc, maxArc);
+  let nr = r0;
+  if (r1 > r0) {
+    nr = r0 + clamp(r1 - r0, 0, maxStep);
+  } else if (Math.abs(da) <= maxArc + 1e-6) {
+    nr = r0 + clamp(r1 - r0, -maxStep, 0);
+  }
+  const next = { x: Math.cos(na) * nr, y: Math.sin(na) * nr };
+  return limitOffsetStep(previous, next, maxStep);
+}
+
+function preferredOffsetFor(label, side) {
+  if (label.target === 'fleet' && label.sideParams) {
+    const params = label.sideParams[side > 0 ? 1 : -1];
+    if (params) return { x: params.offsetX, y: params.offsetY };
+  }
+  return {
+    x: label.preferred.x - label.anchor.x,
+    y: label.preferred.y - label.anchor.y,
+  };
+}
+
+function findFreeOffsetGrid(label, obstacles, bounds, prevOffset, side) {
+  const scale = label.labelScale || 1;
+  const step = Math.max(10, 8 * scale);
+  const halfW = label.width / 2;
+  const halfH = label.height / 2;
+  const anchorX = clamp(
+    label.anchor.x,
+    bounds.minX + halfW,
+    Math.max(bounds.minX + halfW, bounds.maxX - halfW),
+  );
+  const anchorY = clamp(
+    label.anchor.y,
+    bounds.minY + halfH,
+    Math.max(bounds.minY + halfH, bounds.maxY - halfH),
+  );
+  const stepX = Math.round(prevOffset.x / step);
+  const stepY = Math.round(prevOffset.y / step);
+  for (const local of LOCAL_GRID_OFFSETS) {
+    const x = anchorX + (stepX + local.dx) * step;
+    const y = anchorY + (stepY + local.dy) * step;
+    const ox = x - label.anchor.x;
+    const oy = y - label.anchor.y;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    const rect = rectFromCenter(x, y, label.width, label.height);
+    if (freeSpotFits(rect, obstacles, bounds, label)) return { x: ox, y: oy };
+  }
+  let best = null;
+  let bestCost = Infinity;
+  for (const grid of GRID_SEARCH_OFFSETS) {
+    const x = anchorX + grid.dx * step;
+    const y = anchorY + grid.dy * step;
+    const ox = x - label.anchor.x;
+    const oy = y - label.anchor.y;
+    if (!allowedBySide(label, ox, oy, side)) continue;
+    const rect = rectFromCenter(x, y, label.width, label.height);
+    if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+    const cost = Math.hypot(ox - prevOffset.x, oy - prevOffset.y);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { x: ox, y: oy };
+      if (cost <= step * 0.75) break;
+    }
+  }
+  return best;
+}
+
+function placeFreshOffset(label, obstacles, bounds, preferredSide) {
+  const sides =
+    label.target === 'fleet'
+      ? [preferredSide, -preferredSide]
+      : [1];
+  for (const side of sides) {
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
+      );
+      if (freeSpotFits(rect, obstacles, bounds, label)) {
+        return { x: offset.x, y: offset.y, side };
+      }
+    }
+  }
+  for (const side of sides) {
+    const grid = findFreeOffsetGrid(label, obstacles, bounds, { x: 0, y: 0 }, side);
+    if (grid) return { ...grid, side };
+  }
+  const offset = preferredOffsetFor(label, sides[0]);
+  return { ...offset, side: sides[0] };
+}
+
+function freshFleetOffset(label, obstacles, bounds) {
+  const preferredSide = label.sidePreference || 1;
+  let best = null;
+  for (const side of [preferredSide, -preferredSide]) {
+    const preferred = preferredOffsetFor(label, side);
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+      const cost =
+        Math.hypot(offset.x - preferred.x, offset.y - preferred.y) +
+        0.15 * Math.hypot(offset.x, offset.y);
+      if (!best || cost < best.cost - 1e-9) {
+        best = { x: offset.x, y: offset.y, side, cost };
+      }
+    }
+  }
+  if (best) return best;
+  for (const side of [preferredSide, -preferredSide]) {
+    const grid = findFreeOffsetGrid(
+      label,
+      obstacles,
+      bounds,
+      preferredOffsetFor(label, side),
+      side,
+    );
+    if (grid) return { ...grid, side };
+  }
+  const offset = preferredOffsetFor(label, preferredSide);
+  return { ...offset, side: preferredSide };
+}
+
+function findTargetOffset(label, obstacles, bounds, prevOffset, prefOffset, side) {
+  const badgeGap = badgeHoldGap(label);
+  const step = Math.max(1, EASE_PER_TICK * label.labelScale);
+  const findPass = (comfortableOnly) => {
+    let best = null;
+    let bestCost = Infinity;
+    for (const offset of candidateOffsets(label, side)) {
+      const rect = rectFromCenter(
+        label.anchor.x + offset.x,
+        label.anchor.y + offset.y,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label)) continue;
+      if (comfortableOnly) {
+        let tight = false;
+        for (const obstacle of obstacles) {
+          if (!obstacle.badge || obstacleIsOwn(label, obstacle)) continue;
+          if (obstacleHitsRect(obstacle, rect, badgeGap)) {
+            tight = true;
+            break;
+          }
+        }
+        if (tight) continue;
+      }
+      const dPrev = Math.hypot(offset.x - prevOffset.x, offset.y - prevOffset.y);
+      const dPref = Math.hypot(offset.x - prefOffset.x, offset.y - prefOffset.y);
+      const cost = dPrev + dPref * 0.25;
+      if (cost >= bestCost - 1e-9) continue;
+      if (
+        pathIsClear(
+          label,
+          obstacles,
+          bounds,
+          prevOffset,
+          offset,
+          step,
+          HOLD_GAP,
+          10,
+        )
+      ) {
+        best = offset;
+        bestCost = cost;
+        if (cost < step) break;
+      }
+    }
+    return best;
+  };
+  const comfortable = findPass(true);
+  if (comfortable) return comfortable;
+  const free = findPass(false);
+  if (free) return free;
+  const grid = findFreeOffsetGrid(label, obstacles, bounds, prevOffset, side);
+  if (
+    grid &&
+    pathIsClear(label, obstacles, bounds, prevOffset, grid, step, HOLD_GAP, 10)
+  ) {
+    return grid;
+  }
+  return null;
+}
+
+function pathIsClear(label, obstacles, bounds, from, to, maxStep, gap, limit = 10) {
+  let current = { x: from.x, y: from.y };
+  for (let i = 0; i < limit; i += 1) {
+    const distance = Math.hypot(to.x - current.x, to.y - current.y);
+    if (distance < 0.75) return true;
+    const next = stepOffsetToward(current, to, Math.max(1, maxStep));
+    const rect = rectFromCenter(
+      label.anchor.x + next.x,
+      label.anchor.y + next.y,
+      label.width,
+      label.height,
+    );
+    if (!freeSpotFits(rect, obstacles, bounds, label, gap)) return false;
+    current = next;
+  }
+  return true;
+}
+
+function findFreeStep(
+  label,
+  obstacles,
+  bounds,
+  prevOffset,
+  target,
+  maxStep,
+  side,
+  gap = null,
+) {
+  const direct = Math.atan2(target.y - prevOffset.y, target.x - prevOffset.x);
+  let best = null;
+  let bestCost = Infinity;
+  for (const fraction of [1, 0.8, 0.6, 0.4, 0.2]) {
+    const radius = maxStep * fraction;
+    if (!(radius > 0.5)) continue;
+    for (let i = 0; i < 24; i += 1) {
+      let delta = 0;
+      if (i > 0) {
+        const step = Math.ceil(i / 2);
+        delta = (i % 2 === 1 ? 1 : -1) * step * (TAU / 24);
+      }
+      const angle = direct + delta;
+      const ox = prevOffset.x + Math.cos(angle) * radius;
+      const oy = prevOffset.y + Math.sin(angle) * radius;
+      if (!allowedBySide(label, ox, oy, side)) continue;
+      const rect = rectFromCenter(
+        label.anchor.x + ox,
+        label.anchor.y + oy,
+        label.width,
+        label.height,
+      );
+      if (!freeSpotFits(rect, obstacles, bounds, label, gap)) continue;
+      const cost = Math.hypot(ox - target.x, oy - target.y);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = { x: ox, y: oy };
+      }
+    }
+  }
+  return best;
+}
+
+function placeLabelsWithMemory(labels, obstacles, bounds, memory, dt, tick) {
+  const seq = (memory.__seq = (memory.__seq || 0) + 1) + 0;
+  const previousSeq = seq - 1;
+  for (const [key, entry] of memory) {
+    if (
+      entry &&
+      Number.isFinite(entry.tick) &&
+      Number.isFinite(tick) &&
+      tick - entry.tick > MEMORY_TTL_TICKS
+    ) {
+      memory.delete(key);
+    }
+  }
+  const placedObstacles = [];
+  const reservedByKey = new Map();
+  for (const label of labels) {
+    const key = label.key || labelKey(label);
+    label.key = key;
+    const stored = memory.get(key);
+    const previous =
+      stored && stored.seq === previousSeq ? stored : null;
+    if (!previous) continue;
+    const rect = rectFromCenter(
+      label.anchor.x + previous.offsetX,
+      label.anchor.y + previous.offsetY,
+      label.width,
+      label.height,
+    );
+    const obstacle = { kind: 'rect', ...rect, reservedKey: key, badge: true };
+    reservedByKey.set(key, obstacle);
+  }
+
+  const placements = [];
+  for (const label of labels) {
+    const key = label.key;
+    const stored = memory.get(key);
+    const previous =
+      stored && stored.seq === previousSeq ? stored : null;
+    reservedByKey.delete(key);
+    const reservedList = Array.from(reservedByKey.values());
+    const isFleet = label.target === 'fleet';
+    const staticForLabel = isFleet
+      ? obstacles.filter((obstacle) => !obstacle.orbit && !obstacle.fleetAnchor)
+      : obstacles;
+    const allObstacles = staticForLabel.concat(
+      placedObstacles,
+      reservedList,
+    );
+    const holdObstacles = staticForLabel.concat(placedObstacles);
+
+    let side =
+      previous && (previous.side === 1 || previous.side === -1)
+        ? previous.side
+        : label.sidePreference || 1;
+    let prevOffset = previous
+      ? { x: previous.offsetX, y: previous.offsetY }
+      : null;
+    if (
+      prevOffset &&
+      label.target === 'fleet' &&
+      !allowedBySide(label, prevOffset.x, prevOffset.y, side)
+    ) {
+      const component = sideComponent(label, prevOffset.x, prevOffset.y);
+      side = component >= 0 ? 1 : -1;
+      if (!allowedBySide(label, prevOffset.x, prevOffset.y, side)) {
+        prevOffset = null;
+      }
+    }
+
+    const prefOffset = preferredOffsetFor(label, side);
+    let chosen = null;
+
+    if (prevOffset) {
+      const previousRect = rectFromCenter(
+        label.anchor.x + prevOffset.x,
+        label.anchor.y + prevOffset.y,
+        label.width,
+        label.height,
+      );
+      if (holdSpotFits(previousRect, holdObstacles, bounds, label)) {
+        chosen = prevOffset;
+        if (dt > 0) {
+          const preferredRect = rectFromCenter(
+            label.anchor.x + prefOffset.x,
+            label.anchor.y + prefOffset.y,
+            label.width,
+            label.height,
+          );
+          if (freeSpotFits(preferredRect, allObstacles, bounds, label)) {
+            const back = stepOffsetToward(
+              prevOffset,
+              prefOffset,
+              RETURN_PER_TICK * label.labelScale * dt,
+            );
+            if (
+              Math.hypot(back.x - prevOffset.x, back.y - prevOffset.y) > 1e-6 &&
+              allowedBySide(label, back.x, back.y, side)
+            ) {
+              const backRect = rectFromCenter(
+                label.anchor.x + back.x,
+                label.anchor.y + back.y,
+                label.width,
+                label.height,
+              );
+              if (freeSpotFits(backRect, allObstacles, bounds, label)) chosen = back;
+            }
+          }
+        }
+      } else {
+        const ease = Math.max(1, dt) * EASE_PER_TICK * label.labelScale;
+        const target = findTargetOffset(
+          label,
+          allObstacles,
+          bounds,
+          prevOffset,
+          prefOffset,
+          side,
+        );
+        let detour = null;
+        if (target) {
+          const stepped = stepOffsetToward(prevOffset, target, ease);
+          const stepRect = rectFromCenter(
+            label.anchor.x + stepped.x,
+            label.anchor.y + stepped.y,
+            label.width,
+            label.height,
+          );
+          if (freeSpotFits(stepRect, allObstacles, bounds, label)) {
+            detour = stepped;
+          } else {
+            detour = findFreeStep(
+              label,
+              allObstacles,
+              bounds,
+              prevOffset,
+              target,
+              ease,
+              side,
+            );
+          }
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            allObstacles,
+            bounds,
+            prevOffset,
+            target || prefOffset,
+            ease,
+            side,
+            HOLD_GAP,
+          );
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            allObstacles,
+            bounds,
+            prevOffset,
+            target || prefOffset,
+            ease,
+            side,
+            0,
+          );
+        }
+        if (!detour) {
+          const targetWithoutReserved = findTargetOffset(
+            label,
+            holdObstacles,
+            bounds,
+            prevOffset,
+            prefOffset,
+            side,
+          );
+          if (targetWithoutReserved) {
+            const steppedWithoutReserved = stepOffsetToward(
+              prevOffset,
+              targetWithoutReserved,
+              ease,
+            );
+            const rectWithoutReserved = rectFromCenter(
+              label.anchor.x + steppedWithoutReserved.x,
+              label.anchor.y + steppedWithoutReserved.y,
+              label.width,
+              label.height,
+            );
+            if (freeSpotFits(rectWithoutReserved, holdObstacles, bounds, label)) {
+              detour = steppedWithoutReserved;
+            } else {
+              detour = findFreeStep(
+                label,
+                holdObstacles,
+                bounds,
+                prevOffset,
+                targetWithoutReserved,
+                ease,
+                side,
+                0,
+              );
+            }
+          }
+        }
+        if (!detour) {
+          detour = findFreeStep(
+            label,
+            holdObstacles,
+            bounds,
+            prevOffset,
+            prefOffset,
+            ease,
+            side,
+            0,
+          );
+        }
+        if (detour) {
+          chosen = detour;
+        } else if (freeSpotFits(previousRect, holdObstacles, bounds, label, 0)) {
+          chosen = prevOffset;
+        } else {
+          chosen = target ? stepOffsetToward(prevOffset, target, ease) : prevOffset;
+        }
+      }
+    }
+
+    if (!chosen) {
+      if (label.target === 'fleet' && label.sideParams) {
+        chosen = freshFleetOffset(label, allObstacles, bounds);
+        if (chosen.side === 1 || chosen.side === -1) side = chosen.side;
+      } else {
+        chosen = placeFreshOffset(label, allObstacles, bounds, side);
+      }
+    }
+
+    const position = clampLabelPosition(
+      label,
+      label.anchor.x + chosen.x,
+      label.anchor.y + chosen.y,
+      bounds,
+    );
+    const placed = finalizePlacement(
+      label,
+      position.x,
+      position.y,
+      placedObstacles,
+      side,
+    );
+    memory.set(key, {
+      offsetX: position.x - label.anchor.x,
+      offsetY: position.y - label.anchor.y,
+      side,
+      tick: Number.isFinite(tick) ? tick : 0,
+      seq,
+    });
+    placements.push(placed);
+  }
+  return placements;
+}
+
+function computeLayout({
   state,
   flight = null,
   view = {},
   labelScale = null,
   hideHud = false,
   camera = null,
+  space = 'map',
+  memory = null,
+  dt = 0,
+  tick = 0,
 } = {}) {
   const safeView = view || {};
+  const scaleMax = space === 'screen' ? LABEL_SCALE_MAX : LAYOUT_SCALE_MAX;
   const scale = sanitizeLabelScale(
     labelScale === null || labelScale === undefined ? safeView.labelScale : labelScale,
+    scaleMax,
   );
+  const cam = sanitizeCamera(camera);
+  const zoomX = VIEW_WIDTH / cam.width;
+  const zoomY = VIEW_HEIGHT / cam.height;
+  const zoom = Math.min(zoomX, zoomY);
+  const screenSpace = space === 'screen';
+  const closeUp = !screenSpace && hideHud && Boolean(camera);
   const planets = planetVisuals(state);
   const attackers = attackersByPlanet(state);
   const clusters = fleetClusters(flight, state);
+  const viewPlanets = { list: [], byId: new Map(), scale: planets.scale };
+  for (const info of planets.list) {
+    let center = info.center;
+    let radius = info.radius;
+    let extent = info.extent;
+    let orbitClear = extent + 8;
+    let clearRadius = Math.max(
+      radius + PLANET_EDGE_CLEAR,
+      radius + THREAT_RING_OFFSET + 4,
+    );
+    if (screenSpace) {
+      center = {
+        x: (info.center.x - cam.x) * zoomX,
+        y: (info.center.y - cam.y) * zoomY,
+      };
+      radius = info.radius * zoom;
+      extent = info.extent * zoom;
+      orbitClear = extent + 8 * zoom;
+      clearRadius = Math.max(
+        radius + PLANET_EDGE_CLEAR,
+        radius + THREAT_RING_OFFSET * zoom + 4,
+      );
+    }
+    clearRadius = Math.max(clearRadius, radius * Math.SQRT2 + 2);
+    const entry = {
+      ...info,
+      center,
+      radius,
+      extent,
+      orbitClear,
+      clearRadius,
+      mapCenter: info.center,
+      mapRadius: info.radius,
+    };
+    viewPlanets.list.push(entry);
+    viewPlanets.byId.set(info.id, entry);
+  }
   const obstacles = [];
   const labels = [];
-  const lookBounds =
-    hideHud && camera
-      ? {
-          minX: camera.x,
-          minY: camera.y,
-          maxX: camera.x + camera.width,
-          maxY: camera.y + camera.height,
-        }
-      : { minX: 0, minY: 0, maxX: VIEW_WIDTH, maxY: VIEW_HEIGHT };
+  const bounds = closeUp
+    ? {
+        minX: cam.x + LABEL_EDGE_MARGIN,
+        minY: cam.y + LABEL_EDGE_MARGIN,
+        maxX: cam.x + cam.width - LABEL_EDGE_MARGIN,
+        maxY: cam.y + cam.height - LABEL_EDGE_MARGIN,
+      }
+    : {
+        minX: LABEL_EDGE_MARGIN,
+        minY: LABEL_EDGE_MARGIN,
+        maxX: VIEW_WIDTH - LABEL_EDGE_MARGIN,
+        maxY: VIEW_HEIGHT - LABEL_EDGE_MARGIN,
+      };
+  const anchorAllowed = (point, pad) => {
+    if (closeUp) {
+      return (
+        point.x >= cam.x &&
+        point.x <= cam.x + cam.width &&
+        point.y >= cam.y &&
+        point.y <= cam.y + cam.height
+      );
+    }
+    if (screenSpace) {
+      return (
+        point.x >= bounds.minX - pad &&
+        point.x <= bounds.maxX + pad &&
+        point.y >= bounds.minY - pad &&
+        point.y <= bounds.maxY + pad
+      );
+    }
+    return true;
+  };
 
   if (!hideHud) {
     const hud = hudLayout(state, scale);
+    obstacles.push({
+      kind: 'rect',
+      minX: screenSpace ? 0 : cam.x,
+      minY: screenSpace ? 0 : cam.y,
+      maxX: screenSpace ? VIEW_WIDTH : cam.x + cam.width,
+      maxY: screenSpace
+        ? hud.height
+        : cam.y + (hud.height * cam.height) / VIEW_HEIGHT,
+    });
     for (const rect of hud.rects) {
-      obstacles.push({
-        minX: rect.minX - 4,
-        minY: rect.minY - 4,
-        maxX: rect.maxX + 4,
-        maxY: rect.maxY + 4,
-      });
+      let mapped = rect;
+      if (!screenSpace) {
+        mapped = {
+          minX: cam.x + (rect.minX * cam.width) / VIEW_WIDTH,
+          minY: cam.y + (rect.minY * cam.height) / VIEW_HEIGHT,
+          maxX: cam.x + (rect.maxX * cam.width) / VIEW_WIDTH,
+          maxY: cam.y + (rect.maxY * cam.height) / VIEW_HEIGHT,
+        };
+      }
+      obstacles.push({ kind: 'rect', ...mapped });
     }
   }
 
-  for (const info of planets.list) {
-    const half = info.radius + 6;
-    obstacles.push(
-      rectFromCenter(info.center.x, info.center.y, half * 2, half * 2),
+  const relaxOrbits = scale > 2.01 || closeUp;
+  for (const info of viewPlanets.list) {
+    const worldRect = rectFromCenter(
+      info.center.x,
+      info.center.y,
+      Math.max(1, info.radius * 2),
+      Math.max(1, info.radius * 2),
     );
+    obstacles.push({
+      kind: 'rect',
+      ...worldRect,
+      planetId: info.id,
+      world: true,
+    });
+    if (relaxOrbits) {
+      const half = info.radius + 1;
+      obstacles.push({
+        kind: 'rect',
+        ...rectFromCenter(info.center.x, info.center.y, half * 2, half * 2),
+        planetId: info.id,
+      });
+    } else {
+      const circle = {
+        kind: 'circle',
+        x: info.center.x,
+        y: info.center.y,
+        r: info.orbitClear,
+        planetId: info.id,
+        orbit: true,
+      };
+      if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
+    }
   }
-  for (const cluster of clusters.values()) {
-    const half = cluster.radius + 8;
-    obstacles.push(
-      rectFromCenter(cluster.x, cluster.y, half * 2, half * 2),
-    );
-  }
-
-  // Planet own counts first, then attacker counts, then flying fleets.
-  for (const info of planets.list) {
+  // Planet own counts first, then attacker counts. Flying fleets are not
+  // obstacles for these static badges and never enter the placement pass.
+  for (const info of viewPlanets.list) {
+    if (!anchorAllowed(info.center, 8 * scale)) continue;
     const planet = info.planet;
     const text = countText(planet.ships);
-    const metrics = badgeMetrics(text, PLANET_BADGE, scale);
+    const metrics = badgeMetrics(text, PLANET_BADGE, scale, 'planet');
     const baseAngle = Math.PI / 2;
-    const baseDistance = info.radius + 12 + metrics.halfDiagonal;
+    const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
+    const baseClear = info.clearRadius + 4 * scale;
+    const baseDistance = baseClear + support;
     labels.push({
       target: 'planet',
+      kind: 'planet',
       planetId: planet.id,
       owner: info.owner,
       shape: ownerShape(info.owner),
@@ -636,25 +1600,33 @@ export function layoutMarks({
       },
       baseAngle,
       baseDistance,
-      clearRadius: info.radius + 8,
+      baseClear,
+      clearRadius: info.clearRadius,
+      ownPlanetId: planet.id,
     });
   }
 
-  for (const info of planets.list) {
+  for (const info of viewPlanets.list) {
+    if (!anchorAllowed(info.center, 8 * scale)) continue;
     const list = attackers.get(info.id) || [];
     for (const group of list) {
       const text = countText(group.count);
-      const metrics = badgeMetrics(text, ATTACK_BADGE, scale);
+      const metrics = badgeMetrics(text, ATTACK_BADGE, scale, 'attack');
       const baseAngle = -Math.PI / 2;
-      const baseDistance = info.radius + 12 + metrics.halfDiagonal;
+      const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
+      const baseClear = info.clearRadius + 4 * scale + metrics.pip;
+      const baseDistance = baseClear + support;
       labels.push({
         target: 'attack',
+        kind: 'attack',
         planetId: info.id,
         owner: group.owner,
         shape: ownerShape(group.owner),
         accent: ownerColor(group.owner),
         text,
         attacking: true,
+        inbound: group.inbound,
+        landed: group.landed,
         ...metrics,
         labelScale: scale,
         anchor: info.center,
@@ -664,94 +1636,127 @@ export function layoutMarks({
         },
         baseAngle,
         baseDistance,
-        clearRadius: info.radius + 8,
+        baseClear,
+        clearRadius: info.clearRadius,
+        pointerTarget: info.center,
+        ownPlanetId: info.id,
       });
     }
   }
 
+  const fleetLabels = [];
   for (const fleet of state.fleets || []) {
     if (
       !fleet ||
       !(fleet.count > 0) ||
-      fleet.planet !== null ||
-      fleet.target === null
+      (fleet.planet !== null && fleet.planet !== undefined) ||
+      fleet.target === null ||
+      fleet.target === undefined
     ) {
       continue;
     }
-    const cluster = clusters.get(fleet.id);
-    const anchor = cluster
-      ? { x: cluster.x, y: cluster.y }
-      : worldToCanvas(state, fleet.x, fleet.y);
-    const clusterRadius = cluster ? cluster.radius : 0;
+    const mapAnchor = worldToCanvas(state, fleet.x, fleet.y);
+    const anchor = screenSpace
+      ? {
+          x: (mapAnchor.x - cam.x) * zoomX,
+          y: (mapAnchor.y - cam.y) * zoomY,
+        }
+      : mapAnchor;
+    if (!anchorAllowed(anchor, 18 * scale)) continue;
     const text = countText(fleet.count);
-    const metrics = badgeMetrics(text, FLEET_BADGE, scale);
-    const baseAngle = (Number.isFinite(fleet.angle) ? fleet.angle : 0) + Math.PI;
-    const baseDistance = clusterRadius + 16 + metrics.halfDiagonal;
-    labels.push({
+    const targetPlanet = (state.planets || []).find((p) => p.id === fleet.target);
+    const targetView = targetPlanet ? viewPlanets.byId.get(targetPlanet.id) : null;
+    const hostile = targetPlanet
+      ? targetPlanet.owner !== fleet.owner
+      : true;
+    const metrics = badgeMetrics(
+      text,
+      FLEET_BADGE,
+      scale,
+      hostile ? 'hostile-fleet' : 'fleet',
+    );
+    const heading = Number.isFinite(fleet.angle)
+      ? Number(fleet.angle)
+      : targetPlanet
+        ? Math.atan2(targetPlanet.y - fleet.y, targetPlanet.x - fleet.x)
+        : 0;
+    fleetLabels.push({
       target: 'fleet',
+      kind: hostile ? 'hostile-fleet' : 'fleet',
       fleetId: fleet.id,
       owner: fleet.owner,
       shape: ownerShape(fleet.owner),
       accent: ownerColor(fleet.owner),
       text,
+      hostile,
       ...metrics,
       labelScale: scale,
       anchor,
+      heading,
       preferred: {
-        x: anchor.x + Math.cos(baseAngle) * baseDistance,
-        y: anchor.y + Math.sin(baseAngle) * baseDistance,
+        x: anchor.x + FLEET_BADGE_OFFSET.x * scale,
+        y: anchor.y + FLEET_BADGE_OFFSET.y * scale,
       },
-      baseAngle,
-      baseDistance,
-      clearRadius: clusterRadius + 8,
+      pointerTarget: targetView ? targetView.center : null,
+      ownFleetId: fleet.id,
     });
   }
 
   labels.sort((a, b) => {
-    const order = { planet: 0, attack: 1, fleet: 2 };
+    const order = { planet: 0, attack: 1 };
     if (order[a.target] !== order[b.target]) return order[a.target] - order[b.target];
-    if (a.target === 'planet' || a.target === 'attack') {
-      return a.planetId - b.planetId || (a.owner ?? -1) - (b.owner ?? -1);
-    }
-    return a.fleetId - b.fleetId;
+    return a.planetId - b.planetId || (a.owner ?? -1) - (b.owner ?? -1);
   });
 
-  const inBounds = (anchor) =>
-    anchor.x >= lookBounds.minX &&
-    anchor.x <= lookBounds.maxX &&
-    anchor.y >= lookBounds.minY &&
-    anchor.y <= lookBounds.maxY;
-  const readable = hideHud && camera ? labels.filter((label) => inBounds(label.anchor)) : labels;
-  const placed = placeLabels(readable, obstacles, lookBounds);
-  const visible =
-    hideHud && camera
-      ? placed.filter(
-          (item) =>
-            item.anchor.x >= lookBounds.minX &&
-            item.anchor.x <= lookBounds.maxX &&
-            item.anchor.y >= lookBounds.minY &&
-            item.anchor.y <= lookBounds.maxY,
-        )
-      : placed;
+  const placed = memory
+    ? placeLabelsWithMemory(labels, obstacles, bounds, memory, dt, tick)
+    : placeLabels(labels, obstacles, bounds);
+  const fleetOffset = {
+    x: FLEET_BADGE_OFFSET.x * scale,
+    y: FLEET_BADGE_OFFSET.y * scale,
+  };
+  fleetLabels.sort((a, b) => a.fleetId - b.fleetId);
+  const fleetPlacements = fleetLabels.map((label) => {
+    const x = label.anchor.x + fleetOffset.x;
+    const y = label.anchor.y + fleetOffset.y;
+    return {
+      ...label,
+      x,
+      y,
+      rect: rectFromCenter(x, y, label.width, label.height),
+      displaced: false,
+    };
+  });
   const planetsOut = new Map();
   const attacksOut = new Map();
   const fleetsOut = new Map();
-  for (const item of visible) {
+  for (const item of placed) {
     if (item.target === 'planet') planetsOut.set(item.planetId, item);
     else if (item.target === 'attack') {
       attacksOut.set(`${item.planetId}:${item.owner}`, item);
-    } else fleetsOut.set(item.fleetId, item);
+    }
+  }
+  for (const item of fleetPlacements) {
+    fleetsOut.set(item.fleetId, item);
   }
   return {
     scale,
     planets,
+    viewPlanets,
     attackers,
     clusters,
-    placements: visible,
+    placements: placed,
+    fleetPlacements,
     planetsById: planetsOut,
     attacksByKey: attacksOut,
     fleetsById: fleetsOut,
   };
+}
+
+// Pure map-space layout. createMarks passes a persistent `memory` Map plus
+// `dt` (ticks since the previous draw) and `tick` for the glide easing.
+export function layoutMarks(args = {}) {
+  return computeLayout({ ...(args || {}), space: 'map' });
 }
 
 function traceOwnerShape(ctx, shape, apothem) {
@@ -771,20 +1776,14 @@ function traceOwnerShape(ctx, shape, apothem) {
   }
 }
 
-function traceShapeAt(ctx, shape, x, y, radius) {
-  ctx.save();
-  ctx.translate(x, y);
-  traceOwnerShape(ctx, shape, radius);
-  ctx.restore();
-}
-
 function drawShapeMarker(ctx, owner, x, y, radius) {
   const shape = ownerShape(owner);
   const color = ownerColor(owner);
+  const light = ownerLight(owner);
   ctx.save();
   ctx.translate(x, y);
-  traceOwnerShape(ctx, shape, radius);
   if (shape === 'dashed') {
+    traceOwnerShape(ctx, 'circle', radius);
     ctx.strokeStyle = color;
     ctx.lineWidth = Math.max(1.2, radius * 0.42);
     if (typeof ctx.setLineDash === 'function') {
@@ -793,10 +1792,17 @@ function drawShapeMarker(ctx, owner, x, y, radius) {
     ctx.stroke();
     if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
   } else {
+    traceOwnerShape(ctx, shape, radius * 0.92);
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = Math.max(1.5, radius * 0.34);
+    ctx.stroke();
+    traceOwnerShape(ctx, shape, radius * 0.84);
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = Math.max(0.9, radius * 0.18);
+    traceOwnerShape(ctx, shape, radius * 0.44);
+    ctx.strokeStyle = light;
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = Math.max(0.8, radius * 0.16);
     ctx.stroke();
   }
   ctx.restore();
@@ -811,42 +1817,40 @@ function drawOwnerRing(ctx, owner, x, y, radius, ringScale) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   if (shape === 'dashed') {
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 3.6 * ringScale;
+    traceOwnerShape(ctx, 'circle', radius + 4.2);
+    ctx.stroke();
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.72;
-    ctx.lineWidth = 1.7 * ringScale;
+    ctx.globalAlpha = 0.82;
+    ctx.lineWidth = 1.9 * ringScale;
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([7 * ringScale, 5 * ringScale]);
     }
     traceOwnerShape(ctx, 'circle', radius + 4.2);
     ctx.stroke();
     if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
-  } else if (shape === 'hexagon') {
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.26;
-    ctx.lineWidth = 4.8 * ringScale;
-    traceOwnerShape(ctx, 'hexagon', radius + 4.2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = 2.0 * ringScale;
-    ctx.stroke();
-    ctx.strokeStyle = light;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 0.9 * ringScale;
-    traceOwnerShape(ctx, 'hexagon', radius + 4.2);
-    ctx.stroke();
   } else {
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.26;
-    ctx.lineWidth = 4.8 * ringScale;
-    traceOwnerShape(ctx, 'circle', radius + 4.2);
+    ctx.globalAlpha = 0.32;
+    ctx.lineWidth = 7 * ringScale;
+    traceOwnerShape(ctx, shape, radius + 4.2);
     ctx.stroke();
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = 4.6 * ringScale;
+    traceOwnerShape(ctx, shape, radius + 4.2);
+    ctx.stroke();
+    ctx.strokeStyle = color;
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 2.0 * ringScale;
+    ctx.lineWidth = 2.5 * ringScale;
+    traceOwnerShape(ctx, shape, radius + 4.2);
     ctx.stroke();
     ctx.strokeStyle = light;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 0.9 * ringScale;
-    traceOwnerShape(ctx, 'circle', radius + 1.8);
+    ctx.globalAlpha = 0.62;
+    ctx.lineWidth = 1 * ringScale;
+    traceOwnerShape(ctx, shape, radius + 2.6);
     ctx.stroke();
   }
   ctx.restore();
@@ -861,69 +1865,127 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
     const owner = info.owner;
     const color = ownerColor(owner);
     const light = ownerLight(owner);
+    const attackers = layout.attackers.get(planet.id) || [];
 
     drawOwnerRing(ctx, owner, x, y, radius, ringScale);
 
-    // Defense ring and build progress, as round 1.
+    // Defense arc: a dark track with a bright arc, so a world losing its
+    // defense is visible even over a busy orbit.
     const maxDefense = Number(planet.maxDefense);
     const defense = Number(planet.defense);
     const ratio =
       maxDefense > 0 && Number.isFinite(defense)
         ? clamp(defense / maxDefense, 0, 1)
         : 0;
-    const defRadius = radius + 9.6;
+    const defRadius = radius + DEFENSE_RING_OFFSET;
+    const critical = ratio > 0 && ratio < 0.3;
     ctx.save();
     ctx.translate(x, y);
     ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(3, 7, 15, 0.62)';
+    ctx.lineWidth = 4.8 * ringScale;
+    ctx.beginPath();
+    ctx.arc(0, 0, defRadius, 0, TAU);
+    ctx.stroke();
     ctx.strokeStyle = DEFENSE_TRACK;
-    ctx.lineWidth = 2.6 * ringScale;
+    ctx.lineWidth = 2.2 * ringScale;
     ctx.beginPath();
     ctx.arc(0, 0, defRadius, 0, TAU);
     ctx.stroke();
     if (ratio > 0) {
       const start = -Math.PI / 2;
       const end = start + TAU * ratio;
+      const arcColor = critical ? WARN_COLOR : color;
+      const arcAlpha = critical
+        ? reducedMotion
+          ? 0.96
+          : 0.74 + 0.26 * (0.5 + 0.5 * Math.sin(tick * 0.22))
+        : 0.96;
       ctx.beginPath();
       ctx.arc(0, 0, defRadius, start, end);
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.20;
-      ctx.lineWidth = 4.6 * ringScale;
+      ctx.strokeStyle = arcColor;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 7 * ringScale;
       ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.lineWidth = 2.6 * ringScale;
+      ctx.globalAlpha = arcAlpha;
+      ctx.lineWidth = 3 * ringScale;
       ctx.stroke();
+      if (ratio < 0.999) {
+        const capX = Math.cos(end) * defRadius;
+        const capY = Math.sin(end) * defRadius;
+        ctx.beginPath();
+        ctx.arc(capX, capY, 2.2 * ringScale, 0, TAU);
+        ctx.fillStyle = OUTLINE;
+        ctx.globalAlpha = 0.9;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(capX, capY, 1.5 * ringScale, 0, TAU);
+        ctx.fillStyle = arcColor;
+        ctx.globalAlpha = 1;
+        ctx.fill();
+      }
     }
     if (owner !== null && Number.isFinite(Number(planet.buildProgress))) {
       const progress = clamp(Number(planet.buildProgress), 0, 0.999);
       if (progress > 0) {
         ctx.beginPath();
         ctx.arc(0, 0, radius + 1.7, -Math.PI / 2, -Math.PI / 2 + TAU * progress);
-        ctx.strokeStyle = ownerLight(owner);
-        ctx.globalAlpha = 0.72;
-        ctx.lineWidth = 1.6 * ringScale;
+        ctx.strokeStyle = light;
+        ctx.globalAlpha = 0.82;
+        ctx.lineWidth = 1.7 * ringScale;
         ctx.stroke();
       }
     }
     ctx.restore();
 
-    // Being attacked: a broken outer ring in the attacker's colour.
-    const attackers = layout.attackers.get(planet.id) || [];
+    // Being attacked: segmented outer threat ring in the attacker's colour.
     if (attackers.length > 0) {
-      const attackerColor = ownerColor(attackers[0].owner);
-      const pulse = reducedMotion ? 0.55 : 0.42 + 0.24 * (0.5 + 0.5 * Math.sin(tick * 0.22));
-      const attackRadius = radius + 15.5;
+      const attackerColor =
+        attackers.length > 1 ? TEXT : ownerColor(attackers[0].owner);
+      const pulse = reducedMotion
+        ? 0.84
+        : 0.58 + 0.28 * (0.5 + 0.5 * Math.sin(tick * 0.22));
+      const attackRadius = radius + THREAT_RING_OFFSET;
+      const segments = 10;
+      const segAngle = TAU / segments;
       ctx.save();
       ctx.translate(x, y);
-      ctx.strokeStyle = attackerColor;
-      ctx.globalAlpha = pulse;
-      ctx.lineWidth = 2.0 * ringScale;
       ctx.lineCap = 'round';
-      for (let i = 0; i < 6; i += 1) {
-        const a0 = (i / 6) * TAU + 0.18;
-        const a1 = a0 + (TAU / 6) * 0.62;
+      for (let pass = 0; pass < 3; pass += 1) {
+        for (let i = 0; i < segments; i += 1) {
+          const a0 = i * segAngle + 0.17;
+          const a1 = a0 + segAngle * 0.62;
+          ctx.beginPath();
+          ctx.arc(0, 0, attackRadius, a0, a1);
+          if (pass === 0) {
+            ctx.strokeStyle = attackerColor;
+            ctx.globalAlpha = 0.22;
+            ctx.lineWidth = 8 * ringScale;
+          } else if (pass === 1) {
+            ctx.strokeStyle = OUTLINE;
+            ctx.globalAlpha = 0.60;
+            ctx.lineWidth = 5.6 * ringScale;
+          } else {
+            ctx.strokeStyle = attackerColor;
+            ctx.globalAlpha = pulse;
+            ctx.lineWidth = 3 * ringScale;
+          }
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = attackerColor;
+      for (let i = 0; i < segments; i += 1) {
+        const a = i * segAngle + 0.17 + segAngle * 0.31;
+        const inner = attackRadius - 5 * ringScale;
+        const outer = attackRadius + 0.6 * ringScale;
+        const spread = 0.085;
         ctx.beginPath();
-        ctx.arc(0, 0, attackRadius, a0, a1);
-        ctx.stroke();
+        ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+        ctx.lineTo(Math.cos(a - spread) * outer, Math.sin(a - spread) * outer);
+        ctx.lineTo(Math.cos(a + spread) * outer, Math.sin(a + spread) * outer);
+        ctx.closePath();
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -945,83 +2007,302 @@ function roundRect(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
+function drawConnectors(ctx, placements) {
+  for (const placement of placements) {
+    if (!placement.displaced || placement.target !== 'planet') continue;
+    const anchor = placement.anchor;
+    if (!anchor) continue;
+    const dx = placement.x - anchor.x;
+    const dy = placement.y - anchor.y;
+    const distance = Math.hypot(dx, dy);
+    if (!(distance > 1)) continue;
+    const ux = dx / distance;
+    const uy = dy / distance;
+    const edge = Math.min(
+      Math.abs(ux) > 1e-5 ? placement.width / 2 / Math.abs(ux) : Infinity,
+      Math.abs(uy) > 1e-5 ? placement.height / 2 / Math.abs(uy) : Infinity,
+    );
+    const start = (placement.clearRadius || 0) + 2;
+    const end = distance - edge - 1;
+    if (end - start < 4) continue;
+    const ls = placement.labelScale || 1;
+    const x0 = anchor.x + ux * start;
+    const y0 = anchor.y + uy * start;
+    const x1 = anchor.x + ux * end;
+    const y1 = anchor.y + uy * end;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = Math.max(2.4, 2.6 * ls);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.strokeStyle = placement.accent || BADGE_STROKE;
+    ctx.globalAlpha = 0.58;
+    ctx.lineWidth = Math.max(1.1, 1.3 * ls);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x0, y0, Math.max(1.4, 1.8 * ls), 0, TAU);
+    ctx.fillStyle = placement.accent || BADGE_STROKE;
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 function drawBadge(ctx, badge) {
   const { x, y, width, height, size, paddingX, markerRadius, markerGap } = badge;
+  const kind = badge.kind || 'planet';
+  const ls = badge.labelScale || 1;
   const accent = badge.accent || BADGE_STROKE;
+  const tagPoint = badge.tagPoint || 0;
+  const owner = badge.owner ?? null;
+  const pointed = tagPoint > 0;
+  const attack = kind === 'attack';
+  const hostileFleet = kind === 'hostile-fleet';
+  const send = kind === 'send';
+  const width50 = width / 2;
+  const height50 = height / 2;
+  const x0 = x - width50;
+  const x1 = x + width50;
+  const y0 = y - height50;
+  const y1 = y + height50;
+
   ctx.save();
-  roundRect(ctx, x - width / 2, y - height / 2, width, height, height / 2);
-  ctx.fillStyle = BADGE_FILL;
+
+  if (badge.pointerTarget && (attack || hostileFleet)) {
+    drawPointerPip(ctx, badge);
+  }
+
+  ctx.beginPath();
+  if (pointed) {
+    ctx.moveTo(x0 + tagPoint, y0);
+    ctx.lineTo(x1 - tagPoint, y0);
+    ctx.lineTo(x1, y);
+    ctx.lineTo(x1 - tagPoint, y1);
+    ctx.lineTo(x0 + tagPoint, y1);
+    ctx.lineTo(x0, y);
+    ctx.closePath();
+  } else {
+    roundRect(ctx, x0, y0, width, height, height50);
+  }
+
+  // A dark halo keeps every badge legible over fire, ships and bright worlds.
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.68;
+  ctx.lineWidth = (send ? 4.4 : 3.2) * ls;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = send ? 'rgba(3, 7, 16, 0.96)' : BADGE_FILL;
   ctx.fill();
-  if (badge.attacking) {
+  if (attack || hostileFleet) {
     ctx.save();
-    ctx.globalAlpha = 0.14;
+    ctx.globalAlpha = attack ? 0.22 : 0.15;
     ctx.fillStyle = accent;
     ctx.fill();
     ctx.restore();
   }
-  ctx.strokeStyle = accent;
-  ctx.globalAlpha = 0.7;
-  ctx.lineWidth = Math.max(1.1, size * 0.065);
+
+  ctx.strokeStyle = send ? SOURCE_HIGHLIGHT : accent;
+  ctx.globalAlpha = send ? 0.95 : attack ? 0.92 : 0.78;
+  ctx.lineWidth = Math.max(1.0, (send ? 1.7 : 1.1) * ls);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  const markerX = x - width / 2 + paddingX + markerRadius;
-  drawShapeMarker(ctx, badge.owner ?? null, markerX, y, markerRadius);
+  const markerX = x0 + tagPoint + paddingX + markerRadius;
+  drawShapeMarker(ctx, owner, markerX, y, markerRadius);
 
   const textX = markerX + markerRadius + markerGap;
   vectorText(ctx, badge.text, textX, y - size / 2, size, {
-    color: badge.attacking ? ownerLight(badge.owner) : TEXT,
+    color:
+      attack
+        ? ownerLight(badge.owner)
+        : owner === null
+          ? '#dbe4f0'
+          : TEXT,
     align: 'left',
     weight: 0.18,
     gap: 0.12,
-    outline: Math.max(2.2, size * 0.16),
-    under: Math.max(0.6, size * 0.04),
+    outline: Math.max(1.6, size * 0.11),
+    under: Math.max(0.45, size * 0.03),
     underColor: accent,
   });
+
+  if (badge.threatIcon > 0) {
+    const cx = textX + badge.textWidth + badge.threatGap + badge.threatIcon * 0.5;
+    const cy = y;
+    let ux = 0;
+    let uy = 1;
+    if (badge.pointerTarget) {
+      const dx = badge.pointerTarget.x - x;
+      const dy = badge.pointerTarget.y - y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        ux = dx / len;
+        uy = dy / len;
+      }
+    }
+    drawThreatChevrons(
+      ctx,
+      cx,
+      cy,
+      ux,
+      uy,
+      badge.threatIcon,
+      ownerLight(badge.owner),
+      Math.max(1.2, size * 0.09),
+      badge.chevrons || 2,
+    );
+  }
+  ctx.restore();
+}
+
+function drawPointerPip(ctx, badge) {
+  const dx = badge.pointerTarget.x - badge.x;
+  const dy = badge.pointerTarget.y - badge.y;
+  const len = Math.hypot(dx, dy);
+  if (!(len > 1)) return;
+  const ux = dx / len;
+  const uy = dy / len;
+  const ls = badge.labelScale || 1;
+  const halfW = badge.width / 2;
+  const halfH = badge.height / 2;
+  const edge = Math.min(
+    Math.abs(ux) > 1e-5 ? halfW / Math.abs(ux) : Infinity,
+    Math.abs(uy) > 1e-5 ? halfH / Math.abs(uy) : Infinity,
+  );
+  const pip = badge.pip || POINTER_PIP_LENGTH * ls;
+  const base = Math.max(0, edge - 2 * ls);
+  const tip = edge + pip;
+  const halfSpread = 3.4 * ls;
+  const px = -uy;
+  const py = ux;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(badge.x + ux * tip, badge.y + uy * tip);
+  ctx.lineTo(
+    badge.x + ux * base + px * halfSpread,
+    badge.y + uy * base + py * halfSpread,
+  );
+  ctx.lineTo(
+    badge.x + ux * base - px * halfSpread,
+    badge.y + uy * base - py * halfSpread,
+  );
+  ctx.closePath();
+  ctx.fillStyle = badge.accent || BADGE_STROKE;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = Math.max(1.0, 1.05 * ls);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawThreatChevrons(
+  ctx,
+  cx,
+  cy,
+  ux,
+  uy,
+  iconWidth,
+  color,
+  lineWidth,
+  chevrons = 2,
+) {
+  const px = -uy;
+  const py = ux;
+  const single = chevrons <= 1;
+  const gap = single ? 0 : iconWidth * 0.30;
+  const arm = iconWidth * (single ? 0.46 : 0.26);
+  const reach = iconWidth * (single ? 0.26 : 0.18);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let pass = 0; pass < 2; pass += 1) {
+    ctx.strokeStyle = pass === 0 ? OUTLINE : color;
+    ctx.globalAlpha = pass === 0 ? 0.85 : 1;
+    ctx.lineWidth = pass === 0 ? lineWidth + 2 : lineWidth;
+    for (let i = 0; i < chevrons; i += 1) {
+      const ox = cx + (i - (chevrons - 1) / 2) * gap;
+      const oy = cy;
+      const tipX = ox + ux * reach;
+      const tipY = oy + uy * reach;
+      const backX = ox - ux * reach;
+      const backY = oy - uy * reach;
+      ctx.beginPath();
+      ctx.moveTo(backX + px * arm, backY + py * arm);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(backX - px * arm, backY - py * arm);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 
 function drawHud(ctx, state, layout) {
   const hud = hudLayout(state, layout.scale);
+  const ls = hud.labelScale;
 
   if (typeof ctx.createLinearGradient === 'function') {
-    const top = ctx.createLinearGradient(0, 0, 0, hud.height * 1.55);
-    top.addColorStop(0, 'rgba(3,6,15,0.74)');
-    top.addColorStop(0.68, 'rgba(3,6,15,0.28)');
+    const top = ctx.createLinearGradient(0, 0, 0, hud.height * 1.8);
+    top.addColorStop(0, 'rgba(3,6,15,0.80)');
+    top.addColorStop(0.62, 'rgba(3,6,15,0.30)');
     top.addColorStop(1, 'rgba(3,6,15,0)');
     ctx.fillStyle = top;
-    ctx.fillRect(0, 0, VIEW_WIDTH, hud.height * 1.55);
+    ctx.fillRect(0, 0, VIEW_WIDTH, hud.height * 1.8);
   }
 
   const rowMid = hud.top + hud.rowH / 2;
   drawShapeMarker(ctx, 0, hud.leftIconX, rowMid, hud.iconSize);
   drawShapeMarker(ctx, 1, hud.rightIconX, rowMid, hud.iconSize);
 
+  // Thin owner rules frame the score strip like a compass bar.
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 1.2 * ls;
+  ctx.strokeStyle = SIDE_COLORS[0];
+  ctx.globalAlpha = hud.leader === 1 ? 0.38 : 0.72;
+  ctx.beginPath();
+  ctx.moveTo(hud.margin, hud.underlineY);
+  ctx.lineTo(hud.leftEnd, hud.underlineY);
+  ctx.stroke();
+  ctx.strokeStyle = SIDE_COLORS[1];
+  ctx.globalAlpha = hud.leader === 0 ? 0.38 : 0.72;
+  ctx.beginPath();
+  ctx.moveTo(hud.rightStart, hud.underlineY);
+  ctx.lineTo(VIEW_WIDTH - hud.margin, hud.underlineY);
+  ctx.stroke();
+  ctx.restore();
+
   vectorText(ctx, hud.leftName, hud.leftNameX, hud.nameTop, hud.nameSize, {
-    color: SIDE_COLORS[0],
-    weight: 0.19,
+    color: hud.leader === 0 ? SIDE_COLORS_LIGHT[0] : SIDE_COLORS[0],
+    weight: 0.20,
     gap: 0.14,
     outline: Math.max(2.0, hud.nameSize * 0.15),
     under: Math.max(0.8, hud.nameSize * 0.045),
     underColor: SIDE_COLORS[0],
   });
   vectorText(ctx, hud.leftCount, hud.leftCountX, hud.countTop, hud.countSize, {
-    color: TEXT,
+    color: hud.leader === 1 ? '#cbd5e1' : TEXT,
     weight: 0.17,
     gap: 0.11,
     outline: Math.max(1.7, hud.countSize * 0.14),
   });
   vectorText(ctx, hud.rightName, hud.rightNameX, hud.nameTop, hud.nameSize, {
-    color: SIDE_COLORS[1],
+    color: hud.leader === 1 ? SIDE_COLORS_LIGHT[1] : SIDE_COLORS[1],
     align: 'right',
-    weight: 0.19,
+    weight: 0.20,
     gap: 0.14,
     outline: Math.max(2.0, hud.nameSize * 0.15),
     under: Math.max(0.8, hud.nameSize * 0.045),
     underColor: SIDE_COLORS[1],
   });
   vectorText(ctx, hud.rightCount, hud.rightCountX, hud.countTop, hud.countSize, {
-    color: TEXT,
+    color: hud.leader === 0 ? '#cbd5e1' : TEXT,
     align: 'right',
     weight: 0.17,
     gap: 0.11,
@@ -1034,42 +2315,69 @@ function drawHud(ctx, state, layout) {
   const bw = hud.barW;
   const bh = hud.barH;
   ctx.save();
-  roundRect(ctx, bx - 2, by - 2, bw + 4, bh + 4, bh);
-  ctx.fillStyle = 'rgba(2,5,12,0.86)';
+  roundRect(ctx, bx - 2.5, by - 2.5, bw + 5, bh + 5, (bh + 5) / 2);
+  ctx.fillStyle = 'rgba(2,5,12,0.90)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(203,213,225,0.34)';
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = 'rgba(203,213,225,0.42)';
+  ctx.lineWidth = 1.3 * ls;
   ctx.stroke();
   const total = Math.max(1, hud.leftPower + hud.rightPower);
   const split = clamp(hud.leftPower / total, 0, 1);
   ctx.save();
   roundRect(ctx, bx, by, bw, bh, bh / 2);
   ctx.clip();
-  ctx.fillStyle = SIDE_COLORS[0];
-  ctx.fillRect(bx, by, bw * split, bh);
-  ctx.fillStyle = SIDE_COLORS[1];
-  ctx.fillRect(bx + bw * split, by, bw * (1 - split), bh);
+  const cut = bx + bw * split;
+  if (split > 0) {
+    if (typeof ctx.createLinearGradient === 'function') {
+      const gb = ctx.createLinearGradient(bx, 0, Math.max(bx + 1, cut), 0);
+      gb.addColorStop(0, SIDE_COLORS_DARK[0]);
+      gb.addColorStop(0.55, SIDE_COLORS[0]);
+      gb.addColorStop(1, SIDE_COLORS_LIGHT[0]);
+      ctx.fillStyle = gb;
+    } else {
+      ctx.fillStyle = SIDE_COLORS[0];
+    }
+    ctx.fillRect(bx, by, bw * split, bh);
+  }
+  if (split < 1) {
+    if (typeof ctx.createLinearGradient === 'function') {
+      const gr = ctx.createLinearGradient(cut, 0, bx + bw, 0);
+      gr.addColorStop(0, SIDE_COLORS_LIGHT[1]);
+      gr.addColorStop(0.45, SIDE_COLORS[1]);
+      gr.addColorStop(1, SIDE_COLORS_DARK[1]);
+      ctx.fillStyle = gr;
+    } else {
+      ctx.fillStyle = SIDE_COLORS[1];
+    }
+    ctx.fillRect(cut, by, bw * (1 - split), bh);
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.24)';
+  ctx.fillRect(bx, by, bw, Math.max(1, bh * 0.28));
   ctx.restore();
-  const cutX = bx + bw * split;
   ctx.fillStyle = '#fff7e8';
+  const markH = bh / 2 + 3.5 * ls;
+  const markW = 4 * ls;
   ctx.beginPath();
-  ctx.moveTo(cutX, by - 4);
-  ctx.lineTo(cutX + 4, by + bh / 2);
-  ctx.lineTo(cutX, by + bh + 4);
-  ctx.lineTo(cutX - 4, by + bh / 2);
+  ctx.moveTo(cut, by + bh / 2 - markH);
+  ctx.lineTo(cut + markW, by + bh / 2);
+  ctx.lineTo(cut, by + bh / 2 + markH);
+  ctx.lineTo(cut - markW, by + bh / 2);
   ctx.closePath();
   ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 1.1 * ls;
+  ctx.stroke();
   vectorText(ctx, hud.leadText, VIEW_WIDTH / 2, hud.leadY, hud.leadSize, {
     color:
-      hud.leftPower > hud.rightPower
+      hud.leader === 0
         ? SIDE_COLORS_LIGHT[0]
-        : hud.rightPower > hud.leftPower
+        : hud.leader === 1
           ? SIDE_COLORS_LIGHT[1]
           : TEXT_MUTED,
     align: 'center',
-    weight: 0.18,
+    weight: 0.20,
     gap: 0.12,
-    outline: Math.max(1.4, hud.leadSize * 0.12),
+    outline: Math.max(1.5, hud.leadSize * 0.13),
   });
   ctx.restore();
 }
@@ -1096,7 +2404,7 @@ export function sendCountFor(state, sourceId) {
   return total;
 }
 
-function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
+function drawDrag(ctx, state, layout, view, touch, labelScale, hideHud) {
   if (!Array.isArray(view.sources) || view.sources.length === 0 || !view.pointer) return;
   const pointerX = Number(view.pointer.x);
   const pointerY = Number(view.pointer.y);
@@ -1110,13 +2418,19 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
     view.target !== null &&
     view.target !== undefined &&
     !sourceIds.includes(view.target)
-      ? layout.planets.byId.get(view.target)
+      ? layout.viewPlanets.byId.get(view.target)
       : null;
-  const sendBadges = [];
+  const sendLabels = [];
+  const sourceRing = (source) =>
+    source.radius + 18 + (touch ? 10 * labelScale : 0);
+  const targetOuter = (target) =>
+    target.radius + 21 + (touch ? 18 * labelScale : 0);
+  const targetInner = (target) =>
+    target.radius + 15 + (touch ? 10 * labelScale : 0);
 
   // Lines first.
   for (const sourceId of sourceIds) {
-    const source = layout.planets.byId.get(sourceId);
+    const source = layout.viewPlanets.byId.get(sourceId);
     if (!source) continue;
     if (targetInfo && targetInfo.id === source.id) continue;
     const endX = targetInfo ? targetInfo.center.x : pointerX;
@@ -1125,25 +2439,36 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
     const dy = endY - source.center.y;
     const distance = Math.hypot(dx, dy);
     const endPad = targetInfo
-      ? touch
-        ? Math.max(targetInfo.radius + 26 + 20 * labelScale, targetInfo.extent + 20)
-        : Math.max(targetInfo.radius + 17, targetInfo.extent + 10)
+      ? targetOuter(targetInfo) + (touch ? 5 * labelScale : 2)
       : 0;
-    const startPad = touch
-      ? Math.max(source.radius + 24, source.extent + 20)
-      : Math.max(source.radius + 15, source.extent + 8);
+    const startPad = sourceRing(source) + (touch ? 5 * labelScale : 2);
     const sendCount = sendCountFor(state, source.id);
-    const metrics = badgeMetrics(countText(sendCount), FLEET_BADGE, labelScale);
+    const metrics = badgeMetrics(countText(sendCount), SEND_BADGE, labelScale, 'send');
+    const text = countText(sendCount);
 
     if (distance <= startPad + endPad + 4) {
-      sendBadges.push({
-        x: source.center.x,
-        y: source.center.y - source.radius - 14 * labelScale - metrics.height / 2,
-        text: countText(sendCount),
+      const anchor = { x: source.center.x, y: source.center.y };
+      const baseAngle = -Math.PI / 2;
+      const clearRadius = source.clearRadius;
+      const baseClear = clearRadius + 4 * labelScale;
+      const baseDistance = baseClear + metrics.height / 2;
+      sendLabels.push({
+        kind: 'send',
         owner: source.owner ?? 0,
         shape: ownerShape(source.owner),
         accent: ownerColor(source.owner),
+        text,
         ...metrics,
+        labelScale,
+        anchor,
+        baseAngle,
+        baseDistance,
+        baseClear,
+        clearRadius,
+        preferred: {
+          x: anchor.x + Math.cos(baseAngle) * baseDistance,
+          y: anchor.y + Math.sin(baseAngle) * baseDistance,
+        },
       });
       continue;
     }
@@ -1240,27 +2565,33 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
 
     const midX = startX + (tipX - startX) * 0.56;
     const midY = startY + (tipY - startY) * 0.56;
-    sendBadges.push({
-      x: midX,
-      y: midY,
-      text: countText(sendCount),
+    sendLabels.push({
+      kind: 'send',
       owner: source.owner ?? 0,
       shape: ownerShape(source.owner),
       accent: ownerColor(source.owner),
+      text,
       ...metrics,
+      labelScale,
+      anchor: { x: midX, y: midY },
+      baseAngle: uy >= 0 ? -Math.PI / 2 : Math.PI / 2,
+      baseDistance: 0,
+      baseClear: 0,
+      clearRadius: 0,
+      preferred: { x: midX, y: midY },
     });
   }
 
   // Source rings.
   for (const sourceId of sourceIds) {
-    const source = layout.planets.byId.get(sourceId);
+    const source = layout.viewPlanets.byId.get(sourceId);
     if (!source) continue;
     const owner = source.owner;
     ctx.save();
     ctx.translate(source.center.x, source.center.y);
     ctx.lineCap = 'round';
     if (touch) {
-      const ringRadius = source.radius + 16 + 12 * labelScale;
+      const ringRadius = sourceRing(source);
       const haloWidth = 10 + 4 * labelScale;
       const ringWidth = 4 + 1.5 * labelScale;
       const dotRadius = 4 + 1.5 * labelScale;
@@ -1289,7 +2620,7 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
         ctx.stroke();
       }
     } else {
-      const ringRadius = source.radius + 10.4;
+      const ringRadius = sourceRing(source);
       ctx.beginPath();
       ctx.arc(0, 0, ringRadius, 0, TAU);
       ctx.strokeStyle = ownerLight(owner);
@@ -1297,6 +2628,9 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
       ctx.lineWidth = 8;
       ctx.stroke();
       ctx.globalAlpha = 1;
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 5.2;
+      ctx.stroke();
       ctx.strokeStyle = SOURCE_HIGHLIGHT;
       ctx.lineWidth = 2.8;
       ctx.stroke();
@@ -1317,8 +2651,8 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
     ctx.translate(targetInfo.center.x, targetInfo.center.y);
     ctx.lineCap = 'round';
     if (touch) {
-      const outerRadius = targetInfo.radius + 18 + 20 * labelScale;
-      const innerRadius = targetInfo.radius + 12 + 14 * labelScale;
+      const outerRadius = targetOuter(targetInfo);
+      const innerRadius = targetInner(targetInfo);
       const outerWidth = 4 + 1.5 * labelScale;
       const innerWidth = 3 + 1.2 * labelScale;
       ctx.strokeStyle = OUTLINE;
@@ -1342,26 +2676,63 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, reducedMotion) {
       ctx.lineWidth = innerWidth;
       ctx.stroke();
     } else {
-      ctx.strokeStyle = TARGET_HIGHLIGHT;
-      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([6, 4]);
+      const outerRadius = targetOuter(targetInfo);
+      const innerRadius = targetInner(targetInfo);
+      ctx.strokeStyle = OUTLINE;
+      ctx.globalAlpha = 0.62;
       ctx.beginPath();
-      ctx.arc(0, 0, targetInfo.radius + 13.2, 0, TAU);
-      ctx.globalAlpha = 0.9;
-      ctx.lineWidth = 2;
+      ctx.arc(0, 0, outerRadius, 0, TAU);
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = TARGET_HIGHLIGHT;
+      ctx.globalAlpha = 0.96;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerRadius, 0, TAU);
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = OUTLINE;
+      ctx.globalAlpha = 0.58;
+      ctx.beginPath();
+      ctx.arc(0, 0, innerRadius, 0, TAU);
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.strokeStyle = TARGET_HIGHLIGHT;
+      ctx.globalAlpha = 0.88;
+      ctx.beginPath();
+      ctx.arc(0, 0, innerRadius, 0, TAU);
+      ctx.lineWidth = 1.9;
       ctx.stroke();
       if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(0, 0, targetInfo.radius + 10.1, 0, TAU);
-      ctx.globalAlpha = 0.82;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
     }
     ctx.restore();
   }
 
   // How many ships will go, one badge per source line, on top of the line.
-  for (const badge of sendBadges) drawBadge(ctx, badge);
-  void reducedMotion;
+  const forbidden = [];
+  for (const placed of layout.placements) {
+    forbidden.push({ kind: 'rect', ...placed.rect });
+  }
+  if (!hideHud) {
+    const hud = hudLayout(state, labelScale);
+    for (const rect of hud.rects) {
+      forbidden.push({
+        kind: 'rect',
+        minX: rect.minX,
+        minY: rect.minY,
+        maxX: rect.maxX,
+        maxY: rect.maxY,
+      });
+    }
+  }
+  const bounds = {
+    minX: LABEL_EDGE_MARGIN,
+    minY: LABEL_EDGE_MARGIN,
+    maxX: VIEW_WIDTH - LABEL_EDGE_MARGIN,
+    maxY: VIEW_HEIGHT - LABEL_EDGE_MARGIN,
+  };
+  const placedSend = placeLabels(sendLabels, forbidden, bounds);
+  for (const badge of placedSend) drawBadge(ctx, badge);
 }
 
 export function createMarks(canvas) {
@@ -1370,6 +2741,9 @@ export function createMarks(canvas) {
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('marks could not get a 2D context');
+  const memory = new Map();
+  let lastTick = null;
+  let lastLayout = null;
 
   function draw(frame) {
     if (!frame || !frame.state || !canvas.width || !canvas.height) return;
@@ -1377,16 +2751,26 @@ export function createMarks(canvas) {
     const safeView = frame.view || {};
     const labelScale = sanitizeLabelScale(safeView.labelScale);
     const touch = safeView.touch === true;
-    const cam = camera || { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
-    const hideHud = Boolean(safeView.look) || cam.look === true;
-    const layout = layoutMarks({
+    const cam = sanitizeCamera(camera);
+    const hideHud =
+      Boolean(safeView.look) || Boolean(camera && camera.look === true);
+    const tick = Number.isFinite(Number(frame.tick)) ? Number(frame.tick) : 0;
+    const delta = lastTick === null ? 1 : tick - lastTick;
+    const dt = delta <= 0 ? 0 : Math.min(6, delta);
+    lastTick = tick;
+    const layout = computeLayout({
       state,
       flight,
       view: safeView,
       labelScale,
       hideHud,
       camera: cam,
+      space: 'screen',
+      memory,
+      dt,
+      tick,
     });
+    lastLayout = layout;
     const W = canvas.width;
     const H = canvas.height;
 
@@ -1394,19 +2778,24 @@ export function createMarks(canvas) {
     ctx.clearRect(0, 0, W, H);
     ctx.setTransform(W / VIEW_WIDTH, 0, 0, H / VIEW_HEIGHT, 0, 0);
 
+    // Rings and arcs belong to the map, so they transform through the camera.
     ctx.save();
     ctx.scale(VIEW_WIDTH / cam.width, VIEW_HEIGHT / cam.height);
     ctx.translate(-cam.x, -cam.y);
     drawPlanetMarks(ctx, state, layout, frame.tick, frame.reducedMotion === true);
-    for (const badge of layout.placements) drawBadge(ctx, badge);
     ctx.restore();
+
+    // Counts and scores keep their screen size, anchored through the camera.
+    drawConnectors(ctx, layout.placements);
+    for (const badge of layout.placements) drawBadge(ctx, badge);
 
     if (!hideHud) drawHud(ctx, state, layout);
 
+    // Flying fleet numbers keep one fixed offset from their fleet and pass
+    // straight over worlds, planet counts, other fleets and the HUD.
+    for (const badge of layout.fleetPlacements || []) drawBadge(ctx, badge);
+
     // The drag wins over everything.
-    ctx.save();
-    ctx.scale(VIEW_WIDTH / cam.width, VIEW_HEIGHT / cam.height);
-    ctx.translate(-cam.x, -cam.y);
     drawDrag(
       ctx,
       state,
@@ -1414,10 +2803,19 @@ export function createMarks(canvas) {
       safeView,
       touch,
       labelScale,
-      frame.reducedMotion === true,
+      hideHud,
     );
-    ctx.restore();
+    return layout;
   }
 
-  return { draw, layout: layoutMarks, ctx, canvas };
+  return {
+    draw,
+    layout: layoutMarks,
+    ctx,
+    canvas,
+    memory,
+    get lastLayout() {
+      return lastLayout;
+    },
+  };
 }

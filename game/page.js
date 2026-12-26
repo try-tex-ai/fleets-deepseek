@@ -26,7 +26,7 @@ import {
 
 const MAX_STEPS_PER_FRAME = 5;
 const MAX_FRAME_SECONDS = MAX_STEPS_PER_FRAME / TICK_RATE;
-const MAX_LABEL_SCALE = 2.5;
+const MAX_LABEL_SCALE = 1.4;
 const END_HOLD_TICKS = 4 * TICK_RATE;
 const PREVENTED_GESTURES = [
   'touchmove',
