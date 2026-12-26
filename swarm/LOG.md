@@ -194,3 +194,72 @@ Pull requests in this round, in merge order. All were squashed into `main`.
 - Fresh clone of `main` at `bafbca0`: `npm test` passed 130 tests, no
   failures. `art-director` whole-game pass on `e5065ba`: all six scores 4,
   nothing under 4.
+
+# Round 4 log: press-and-hold shields
+
+Pull requests in this round, in merge order. All were squashed into `main`.
+
+## Pull requests
+
+- **PR #21 — `round-4/shields-rules`** (merged `f33286c`):
+  `game/rules/world.js`, `test/shields.test.js`. Player-only defensive
+  shields: half-second raise consumed from two starting charges (max three,
+  one back every 60 s), 15 s duration, half damage to orbiting defenders,
+  one per planet, `shieldRaise`/`shieldHit` events, no rival shields.
+- **PR #22 — `round-4/shields-input`** (merged `1b8d378`):
+  `game/gesture.js`, `game/page.js`, `game/index.html`, `scenes.json`,
+  `test/input.test.js`, `test/scenes.test.js`. Press-and-hold on an owned
+  planet, `view.hold` progress/refusal, early release and slop-drag rules,
+  interruption cancels, mouse and touch, start-screen wording, and the
+  fixed `shield` scene (seed 1, planet 2 raised at tick 2370, scene tick
+  2490). Sent back once (below).
+- **PR #25 — `round-4/shield-look`** (merged `30df67c`):
+  `game/draw/marks.js`, `game/render.js`, `test/draw-marks.test.js`,
+  `test/render.test.js`. Raised bubble, shrinking duration arc, seconds
+  readout, paced shield hits, hold/refusal ring, three-slot SHIELD bank
+  and recharge fill, and the simple fallback. Art-director passed the
+  `shield` scene at `4956420` (4/4/4/4); the whole-game watch at `30df67c`
+  scored all six 4 and found two shield-specific polish items.
+- **PR #26 — `round-4/shield-polish`** (merged `f6f2d5f`): the same four
+  files. Ring-attached shield clock capsule, attack badges cleared off the
+  shielded rim, whole-bubble hit throb/halo/spark, reduced-motion steady
+  flare, and the zoomed close-up spark-clearance fix. Sent back once
+  (below).
+- **PR #27 — `round-4/swarm`** (this PR): round-4 `swarm/NOTES.md`,
+  `swarm/BACKLOG.md`, `swarm/LOG.md`; merged by the captain and released
+  as `round-4`.
+
+## Send-backs
+
+- **PR #22 (`round-4/shields-input`):** sent back once at head `6cdcff3`
+  because its `shield` scene at tick 4510 showed planet 6 after capture;
+  fixed at `5d03651` by moving the scene to planet 2 at tick 2490 and
+  stepping the whole motion window; merged as `1b8d378`.
+- **PR #26 (`round-4/shield-polish`):** sent back once by
+  `deepseek-reviewer` at head `a34ca95` because the new hit-spark clearance
+  mixed map-space rim points with screen-space badge rects, sending the
+  spark through the `-15` attack badge in a zoomed close-up; fixed at
+  `50f561d` with screen-space bearing, zoom-scaled reach and a zoomed
+  close-up test; merged as `f6f2d5f`.
+
+## Rescues
+
+- No coder task needed a rescue in round 4. The previous captain session
+  spent its 20-task budget before the shield drawing could be issued; this
+  session issued the drawing and polish work without reissuing a failed
+  task.
+
+## Times a person stepped in
+
+- The player asked for round 4: "can we press and hold to raise defensive
+  shields", with a half-second hold, 15-second shield, half damage, 2
+  charges to start, max 3, one back every 60 s, no rival shields, unchanged
+  difficulty, and mouse plus landscape-phone operation. The player also
+  kept the existing count numbers and flight frozen.
+- The operator asked for round 4 to finish with few whole tasks, a scene,
+  art-director 4 or more, a whole match watched with shields used, and a
+  live release.
+- Fresh clone of `main` at `f6f2d5f`: `npm test` passed 166 tests, no
+  failures. Final `art-director` whole-game watch at `f6f2d5f`: all six
+  scores 4, nothing under 4; full seed-1 match with shields used reached a
+  winner at tick 6560.

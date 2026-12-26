@@ -1,24 +1,6 @@
 # Backlog
 
-## Round 4: press-and-hold shields — started
-
-The player asked: press and hold still on one of your planets for half a
-second to raise a shield there, with a ring filling while you hold; letting
-go early does nothing and moving starts the usual drag. The shield lasts
-15 s, halves damage to your orbiting ships, starts at 2 charges with max 3
-and one back every 60 s while under 3; the rival gets no shields; the start
-screen says how to raise one; there is a scene to watch. Do not hold round
-3's release for it; merge after the round-3 release.
-
-- Rules PR #21 (`round-4/shields-rules`, head `14936cd`) and input PR #22
-  (`round-4/shields-input`, head `5d03651`) are reviewed and green, held
-  open. The `shield` scene (seed 1, planet 2, raise at tick 2370, scene
-  tick 2490) is in PR #22.
-- Shield drawing is still to do: a raised shield looks as good as the rest
-  of the game and shows the time left, a hit on it is felt, the hold ring
-  fills, and the HUD shows charges with the next one filling up.
-
-## Round 3 look — non-blocking findings (all scored 4)
+## Round 3 look — non-blocking findings (all scored 4; still open at f6f2d5f)
 
 From `art-director` on main `e5065ba` / `e5065ba`+drag line:
 
@@ -30,10 +12,12 @@ From `art-director` on main `e5065ba` / `e5065ba`+drag line:
   on the map/phone view (planet-falls phone 94.7 s, strip cells 8-10);
   make a broad bright front roll across the dust and visibly rock near
   hulls while keeping one held moment.
-- `game/draw/marks.js`: contested-world badges are ambiguous at phone size
-  (capture 76.95-77.2 s): planet 6's rival count and your inbound attack
-  both read "17" as pointed chips; anchor the world's own count to its
-  ring and put attackers clearly outboard, pointing at it.
+- `game/draw/marks.js`: dense contested-world attack-chip clusters still
+  read as a pile of pointed counts before the eye pairs them to their world
+  (final watch at `f6f2d5f`, `crowd-phone` 66.00-67.20 s, ticks 3960-4032,
+  and tick-4200 `battle-phone`); keep world counts ring-anchored and push
+  attackers clearly outboard with stronger grouping. The shield clock
+  capsule is distinct after PR #26.
 - Default whole-map view is tidier than dramatic: worlds 60-110 px and
   ships 20-26 px make the fight at planet 4 a golden swarm around a small
   world; the sky's far-off depth barely shows; ownership rings are louder
