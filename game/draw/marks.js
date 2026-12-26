@@ -300,7 +300,9 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
   const textWidth = glyphWidth(text, size, spec.gap);
   const pointed =
     kind === 'fleet' || kind === 'hostile-fleet' || kind === 'attack';
-  const tagPoint = pointed ? height * TAG_POINT : 0;
+  const tagPoint = pointed
+    ? height * (kind === 'fleet' ? 0.16 : TAG_POINT)
+    : 0;
   const chevrons =
     kind === 'attack' || kind === 'hostile-fleet'
       ? 2
@@ -732,6 +734,18 @@ function placeLabels(labels, obstacles, bounds) {
     const y =
       maxY >= minY ? clamp(chosen.y, minY, maxY) : (bounds.minY + bounds.maxY) / 2;
     const placed = { ...label, x, y, rect: rectFromCenter(x, y, label.width, label.height) };
+    const dxAnchor = x - label.anchor.x;
+    const dyAnchor = y - label.anchor.y;
+    const anchorDistance = Math.hypot(dxAnchor, dyAnchor);
+    const nearestEdge =
+      anchorDistance -
+      supportAtAngle(
+        label.width / 2,
+        label.height / 2,
+        Math.atan2(dyAnchor, dxAnchor),
+      );
+    placed.displaced =
+      nearestEdge > (label.clearRadius || 0) + 8 * (label.labelScale || 1);
     obstacles.push({ kind: 'rect', ...placed.rect });
     if (label.pip > 0 && label.pointerTarget) {
       const dx = label.pointerTarget.x - x;
@@ -1281,6 +1295,53 @@ function roundRect(ctx, x, y, width, height, radius) {
   ctx.lineTo(x, y + r);
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
+}
+
+function drawConnectors(ctx, placements) {
+  for (const placement of placements) {
+    if (!placement.displaced || placement.target !== 'planet') continue;
+    const anchor = placement.anchor;
+    if (!anchor) continue;
+    const dx = placement.x - anchor.x;
+    const dy = placement.y - anchor.y;
+    const distance = Math.hypot(dx, dy);
+    if (!(distance > 1)) continue;
+    const ux = dx / distance;
+    const uy = dy / distance;
+    const edge = Math.min(
+      Math.abs(ux) > 1e-5 ? placement.width / 2 / Math.abs(ux) : Infinity,
+      Math.abs(uy) > 1e-5 ? placement.height / 2 / Math.abs(uy) : Infinity,
+    );
+    const start = (placement.clearRadius || 0) + 2;
+    const end = distance - edge - 1;
+    if (end - start < 4) continue;
+    const ls = placement.labelScale || 1;
+    const x0 = anchor.x + ux * start;
+    const y0 = anchor.y + uy * start;
+    const x1 = anchor.x + ux * end;
+    const y1 = anchor.y + uy * end;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = Math.max(2.4, 2.6 * ls);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.strokeStyle = placement.accent || BADGE_STROKE;
+    ctx.globalAlpha = 0.58;
+    ctx.lineWidth = Math.max(1.1, 1.3 * ls);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x0, y0, Math.max(1.4, 1.8 * ls), 0, TAU);
+    ctx.fillStyle = placement.accent || BADGE_STROKE;
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 function drawBadge(ctx, badge) {
@@ -2003,6 +2064,7 @@ export function createMarks(canvas) {
     ctx.restore();
 
     // Counts and scores keep their screen size, anchored through the camera.
+    drawConnectors(ctx, layout.placements);
     for (const badge of layout.placements) drawBadge(ctx, badge);
 
     if (!hideHud) drawHud(ctx, state, layout);

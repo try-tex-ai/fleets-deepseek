@@ -291,6 +291,7 @@ test('layoutMarks keeps every badge on canvas, apart from each other, the HUD an
       for (let i = 0; i < placements.length; i += 1) {
         const a = placements[i];
         assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y));
+        assert.equal(typeof a.displaced, 'boolean');
         assert.ok(a.rect.minX >= 0 && a.rect.minY >= 0);
         assert.ok(a.rect.maxX <= VIEW_WIDTH && a.rect.maxY <= VIEW_HEIGHT);
         assert.ok(a.width > 0 && a.height > 0);
@@ -415,6 +416,25 @@ test('attacks include landed and inbound hostile fleets, and flying fleets read 
   assert.equal(attack6.text, String(hostiles));
   assert.equal(attack6.landed > 0, true);
   assert.ok(battleLayout.fleetsById.size > 0);
+
+  // Both sides can be attacking the same neutral world at once.
+  const contested = {
+    board: { width: 1000, height: 600 },
+    planets: [
+      { id: 0, x: 500, y: 300, radius: 24, owner: null, ships: 0, defense: 40, maxDefense: 40 },
+    ],
+    fleets: [
+      { id: 1, owner: 0, count: 5, planet: null, target: 0, x: 400, y: 260, angle: 0.5 },
+      { id: 2, owner: 1, count: 6, planet: null, target: 0, x: 600, y: 340, angle: -2.6 },
+    ],
+  };
+  const contestedLayout = layoutMarks({ state: contested, labelScale: 1.5 });
+  const side0 = contestedLayout.attacksByKey.get('0:0');
+  const side1 = contestedLayout.attacksByKey.get('0:1');
+  assert.ok(side0 && side1, 'both attackers get a badge');
+  assert.equal(side0.text, '5');
+  assert.equal(side1.text, '6');
+  assert.ok(!rectsOverlap(side0.rect, side1.rect));
 });
 
 test('a fleet badge follows its drawn cluster when flight bodies exist', () => {
