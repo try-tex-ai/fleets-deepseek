@@ -307,6 +307,8 @@ export function createLook({
   let lastMarksResolution = { width: VIEW_WIDTH, height: VIEW_HEIGHT };
   let tierIndex = null;
   let budget = null;
+  let onContextLost = null;
+  let onContextRestored = null;
   const camera = createCamera();
 
   const fallbackSize = {
@@ -415,13 +417,11 @@ export function createLook({
       return runDraw(input, false);
     },
     destroy() {
-      for (const [fn, success, failLabel] of [
-        [createWorlds, 'worlds', 'worlds'],
-        [createShips, 'ships', 'ships'],
-      ]) {
-        void fn;
-        void success;
-        void failLabel;
+      if (battleCanvas && typeof battleCanvas.removeEventListener === 'function') {
+        if (onContextLost) battleCanvas.removeEventListener('webglcontextlost', onContextLost);
+        if (onContextRestored) {
+          battleCanvas.removeEventListener('webglcontextrestored', onContextRestored);
+        }
       }
     },
   };
@@ -499,15 +499,16 @@ export function createLook({
   fallbackReason = null;
   warmed = false;
   setCanvasVisible(true);
+  resize();
 
-  function onContextLost(event) {
+  onContextLost = function handleContextLost(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     lost = true;
     warmed = false;
     fail('context-lost');
-  }
+  };
 
-  function onContextRestored() {
+  onContextRestored = function handleContextRestored() {
     lost = false;
     const rebuilt = buildWebGLModules();
     worlds = rebuilt.worlds;
@@ -523,7 +524,7 @@ export function createLook({
     budget = null;
     setCanvasVisible(true);
     emitFallbackChange();
-  }
+  };
 
   if (battleCanvas && typeof battleCanvas.addEventListener === 'function') {
     battleCanvas.addEventListener('webglcontextlost', onContextLost);
@@ -542,9 +543,14 @@ export function createLook({
           ? Number(state.tick)
           : 0;
     const reducedMotion = view.reducedMotion === true;
+    const touching = safe.touching === true;
     const cameraView = lookRect
       ? { ...view, look: lookRect }
-      : view;
+      : { ...view };
+    if (touching) {
+      cameraView.touch = true;
+      cameraView.dragging = true;
+    }
     const cameraRect = camera.update({ state, flight, view: cameraView, tick, reducedMotion });
     return {
       state,
@@ -607,26 +613,60 @@ export function createLook({
     }
     const frame = buildFrame(input, warm);
     if (!frame.state) return false;
+    // Reduced motion is enforced here as well as inside the look modules, so
+    // a later replacement module cannot bring flashes back: capture events
+    // are hidden from worlds and transient effect events from ships, and the
+    // additive world pass is skipped. Normal play is unchanged.
+    const calm = frame.reducedMotion && !frame.warm;
+    let worldFrame = frame;
+    let shipsFrame = frame;
+    if (calm) {
+      const state = frame.state;
+      const flight = frame.flight;
+      const quietState =
+        state && Array.isArray(state.events)
+          ? {
+              ...state,
+              events: state.events.filter((event) => !event || event.type !== 'capture'),
+            }
+          : state;
+      const quietFlight =
+        flight && Array.isArray(flight.events)
+          ? {
+              ...flight,
+              events: flight.events.filter(
+                (event) =>
+                  !event ||
+                  (event.type !== 'capture' &&
+                    event.type !== 'death' &&
+                    event.type !== 'build' &&
+                    event.type !== 'launch'),
+              ),
+            }
+          : flight;
+      worldFrame = { ...frame, state: quietState, flight: quietFlight };
+      shipsFrame = { ...frame, flight: quietFlight };
+    }
     if (!worlds) {
       clearFallback(frame);
     }
     if (worlds) {
       try {
-        worlds.draw(frame);
+        worlds.draw(worldFrame);
       } catch (error) {
         markBroken('worlds', error);
       }
     }
     if (ships) {
       try {
-        ships.draw(frame);
+        ships.draw(shipsFrame);
       } catch (error) {
         markBroken('ships', error);
       }
     }
-    if (worlds) {
+    if (worlds && !calm) {
       try {
-        worlds.drawEffects(frame);
+        worlds.drawEffects(worldFrame);
       } catch (error) {
         markBroken('worlds', error);
       }
