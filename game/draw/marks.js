@@ -58,9 +58,9 @@ const LABEL_RING_STEP = 14;
 const LABEL_RING_GROWTH = 6;
 const LABEL_DIRECTION_OFFSETS = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8];
 
-const PLANET_BADGE = { height: 27, size: 18, paddingX: 8, gap: 0.12 };
-const ATTACK_BADGE = { height: 26, size: 17, paddingX: 8, gap: 0.12 };
-const FLEET_BADGE = { height: 24, size: 16, paddingX: 7, gap: 0.12 };
+const PLANET_BADGE = { height: 28, size: 18, paddingX: 8, gap: 0.12 };
+const ATTACK_BADGE = { height: 27, size: 17, paddingX: 8, gap: 0.12 };
+const FLEET_BADGE = { height: 27, size: 16.5, paddingX: 7, gap: 0.12 };
 
 // A small geometric stroke alphabet, drawn by hand so numbers and words never
 // depend on a font being installed. Coordinates run x 0..0.56, y 0..1.
@@ -229,23 +229,23 @@ function rectOverlapArea(a, b) {
   return height > 0 ? width * height : 0;
 }
 
-function canvasRectFits(rect) {
+function canvasRectFits(rect, bounds) {
   return (
-    rect.minX >= LABEL_EDGE_MARGIN &&
-    rect.minY >= LABEL_EDGE_MARGIN &&
-    rect.maxX <= VIEW_WIDTH - LABEL_EDGE_MARGIN &&
-    rect.maxY <= VIEW_HEIGHT - LABEL_EDGE_MARGIN
+    rect.minX >= bounds.minX + LABEL_EDGE_MARGIN &&
+    rect.minY >= bounds.minY + LABEL_EDGE_MARGIN &&
+    rect.maxX <= bounds.maxX - LABEL_EDGE_MARGIN &&
+    rect.maxY <= bounds.maxY - LABEL_EDGE_MARGIN
   );
 }
 
-function outsideCanvasArea(rect) {
+function outsideCanvasArea(rect, bounds) {
   const insideWidth = Math.max(
     0,
-    Math.min(rect.maxX, VIEW_WIDTH) - Math.max(rect.minX, 0),
+    Math.min(rect.maxX, bounds.maxX) - Math.max(rect.minX, bounds.minX),
   );
   const insideHeight = Math.max(
     0,
-    Math.min(rect.maxY, VIEW_HEIGHT) - Math.max(rect.minY, 0),
+    Math.min(rect.maxY, bounds.maxY) - Math.max(rect.minY, bounds.minY),
   );
   const area = (rect.maxX - rect.minX) * (rect.maxY - rect.minY);
   return area - insideWidth * insideHeight;
@@ -255,8 +255,8 @@ function badgeMetrics(text, spec, labelScale) {
   const size = spec.size * labelScale;
   const height = spec.height * labelScale;
   const paddingX = spec.paddingX * labelScale;
-  const markerRadius = size * 0.30;
-  const markerGap = size * 0.26;
+  const markerRadius = size * 0.34;
+  const markerGap = size * 0.24;
   const textWidth = glyphWidth(text, size, spec.gap);
   const width = Math.max(
     height,
@@ -365,10 +365,10 @@ export function hudLayout(state, labelScale) {
   const ls = sanitizeLabelScale(labelScale);
   const margin = 16 * ls;
   const top = 10 * ls;
-  const nameBase = 16;
-  const countBase = 13;
+  const nameBase = 17;
+  const countBase = 14;
   const iconR = 6.5;
-  const gap = 6;
+  const gap = 9;
 
   let planets = [0, 0];
   let ships = [0, 0];
@@ -419,7 +419,7 @@ export function hudLayout(state, labelScale) {
   const barW = Math.max(60 * ls, Math.min(barMax, available - side.total - right.total - 8 * ls));
   const rowH = Math.max(nameSize, countSize, iconSize * 2);
   const barH = 6 * ls;
-  const leadSize = 11 * ls;
+  const leadSize = 12 * ls;
   const barY = top;
   const leadY = barY + barH + 5 * ls;
   const height = Math.max(top + rowH + 6 * ls, leadY + leadSize + 6 * ls);
@@ -508,13 +508,15 @@ function labelCandidatePositions(label, labelScale) {
   return positions;
 }
 
-function labelFallbackScore(rect, obstacles) {
-  let score = canvasRectFits(rect) ? 0 : 1e9 + outsideCanvasArea(rect) * 1e6;
+function labelFallbackScore(rect, obstacles, bounds) {
+  let score = canvasRectFits(rect, bounds)
+    ? 0
+    : 1e9 + outsideCanvasArea(rect, bounds) * 1e6;
   for (const obstacle of obstacles) score += rectOverlapArea(rect, obstacle);
   return score;
 }
 
-function placeLabels(labels, obstacles) {
+function placeLabels(labels, obstacles, bounds) {
   const placements = [];
   for (const label of labels) {
     const candidates = labelCandidatePositions(label, label.labelScale);
@@ -523,7 +525,7 @@ function placeLabels(labels, obstacles) {
     let found = false;
     for (const candidate of candidates) {
       const rect = rectFromCenter(candidate.x, candidate.y, label.width, label.height);
-      let fits = canvasRectFits(rect);
+      let fits = canvasRectFits(rect, bounds);
       if (fits) {
         for (const obstacle of obstacles) {
           if (rectsOverlap(rect, obstacle, LABEL_GAP)) {
@@ -537,7 +539,7 @@ function placeLabels(labels, obstacles) {
         found = true;
         break;
       }
-      const score = labelFallbackScore(rect, obstacles);
+      const score = labelFallbackScore(rect, obstacles, bounds);
       if (score < bestScore) {
         bestScore = score;
         chosen = candidate;
@@ -545,12 +547,12 @@ function placeLabels(labels, obstacles) {
     }
     const halfWidth = label.width / 2;
     const halfHeight = label.height / 2;
-    const minX = LABEL_EDGE_MARGIN + halfWidth;
-    const maxX = VIEW_WIDTH - LABEL_EDGE_MARGIN - halfWidth;
-    const minY = LABEL_EDGE_MARGIN + halfHeight;
-    const maxY = VIEW_HEIGHT - LABEL_EDGE_MARGIN - halfHeight;
-    const x = maxX >= minX ? clamp(chosen.x, minX, maxX) : VIEW_WIDTH / 2;
-    const y = maxY >= minY ? clamp(chosen.y, minY, maxY) : VIEW_HEIGHT / 2;
+    const minX = bounds.minX + LABEL_EDGE_MARGIN + halfWidth;
+    const maxX = bounds.maxX - LABEL_EDGE_MARGIN - halfWidth;
+    const minY = bounds.minY + LABEL_EDGE_MARGIN + halfHeight;
+    const maxY = bounds.maxY - LABEL_EDGE_MARGIN - halfHeight;
+    const x = maxX >= minX ? clamp(chosen.x, minX, maxX) : (bounds.minX + bounds.maxX) / 2;
+    const y = maxY >= minY ? clamp(chosen.y, minY, maxY) : (bounds.minY + bounds.maxY) / 2;
     const placed = { ...label, x, y, rect: rectFromCenter(x, y, label.width, label.height) };
     obstacles.push(placed.rect);
     placements.push(placed);
@@ -576,6 +578,15 @@ export function layoutMarks({
   const clusters = fleetClusters(flight, state);
   const obstacles = [];
   const labels = [];
+  const lookBounds =
+    hideHud && camera
+      ? {
+          minX: camera.x,
+          minY: camera.y,
+          maxX: camera.x + camera.width,
+          maxY: camera.y + camera.height,
+        }
+      : { minX: 0, minY: 0, maxX: VIEW_WIDTH, maxY: VIEW_HEIGHT };
 
   if (!hideHud) {
     const hud = hudLayout(state, scale);
@@ -705,15 +716,21 @@ export function layoutMarks({
     return a.fleetId - b.fleetId;
   });
 
-  const placed = placeLabels(labels, obstacles);
+  const inBounds = (anchor) =>
+    anchor.x >= lookBounds.minX &&
+    anchor.x <= lookBounds.maxX &&
+    anchor.y >= lookBounds.minY &&
+    anchor.y <= lookBounds.maxY;
+  const readable = hideHud && camera ? labels.filter((label) => inBounds(label.anchor)) : labels;
+  const placed = placeLabels(readable, obstacles, lookBounds);
   const visible =
     hideHud && camera
       ? placed.filter(
           (item) =>
-            item.anchor.x >= camera.x &&
-            item.anchor.x <= camera.x + camera.width &&
-            item.anchor.y >= camera.y &&
-            item.anchor.y <= camera.y + camera.height,
+            item.anchor.x >= lookBounds.minX &&
+            item.anchor.x <= lookBounds.maxX &&
+            item.anchor.y >= lookBounds.minY &&
+            item.anchor.y <= lookBounds.maxY,
         )
       : placed;
   const planetsOut = new Map();
@@ -1057,7 +1074,7 @@ function drawHud(ctx, state, layout) {
   ctx.restore();
 }
 
-function sendCountFor(state, sourceId) {
+export function sendCountFor(state, sourceId) {
   const planet = state.planets.find((p) => p.id === sourceId);
   if (!planet) return 0;
   let total = 0;

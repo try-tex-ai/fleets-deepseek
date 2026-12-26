@@ -72,6 +72,7 @@ uniform vec4 uEnv[12];
 uniform vec4 uTint[12];
 uniform vec4 uHalo[12];
 uniform vec4 uAir[12];
+uniform float uSkyPass;
 
 out vec2 vLocal;
 flat out float vSky;
@@ -85,7 +86,7 @@ flat out vec4 vAir;
 void main() {
   vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0,
                      (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
-  if (gl_InstanceID == 0) {
+  if (uSkyPass > 0.5) {
     vSky = 1.0;
     vLocal = vec2(0.0);
     vShape = vec4(0.0);
@@ -96,7 +97,7 @@ void main() {
     vAir = vec4(0.0);
     gl_Position = vec4(corner, 0.0, 1.0);
   } else {
-    int idx = gl_InstanceID - 1;
+    int idx = gl_InstanceID;
     vec4 pl = uPlanets[idx];
     vec4 me = uMeta[idx];
     vec4 fl = uFall[idx];
@@ -568,7 +569,7 @@ void main() {
     // Captured world: a sharp rim flare, never a white-out.
     if (falling > 0.5) {
       float rimFlash = (1.0 - smoothstep(0.0, 0.09, fall)) * step(0.0001, fall);
-      body += vec3(1.0, 0.92, 0.76) * rimFlash * rim * (0.9 * (1.0 - 0.78 * calm));
+      body += vec3(1.0, 0.92, 0.76) * rimFlash * rim * (0.9 * (1.0 - calm));
     }
 
     // Owner lights on the night side; bigger worlds carry more.
@@ -628,10 +629,12 @@ void main() {
         float env = smoothstep(0.0, 0.10, ringPhase) *
                     (1.0 - smoothstep(0.86, 1.0, ringPhase));
         vec3 ringGlowC = mix(vec3(1.0, 0.95, 0.82), occ, 0.55);
-        body += ringGlowC * (band * 1.38 + glow) * env * (isLast > 0.5 ? 1.18 : 1.0);
+        float motion = 1.0 - calm;
+        body += ringGlowC * (band * 1.38 + glow) * env * motion *
+                (isLast > 0.5 ? 1.18 : 1.0);
         float ignition = (1.0 - smoothstep(0.0, 0.22, ringPhase)) *
                          (1.1 / (1.0 + dot(q, q) * 18.0));
-        body += ringGlowC * ignition;
+        body += ringGlowC * ignition * motion;
       }
     }
   }
@@ -1091,6 +1094,7 @@ export function createWorlds(gl) {
     tint: gl.getUniformLocation(bg, 'uTint[0]'),
     halo: gl.getUniformLocation(bg, 'uHalo[0]'),
     air: gl.getUniformLocation(bg, 'uAir[0]'),
+    skyPass: gl.getUniformLocation(bg, 'uSkyPass'),
   };
   const fxU = { cam: gl.getUniformLocation(fx, 'uCam') };
 
@@ -1259,7 +1263,16 @@ export function createWorlds(gl) {
     gl.uniform4fv(bgU.halo, u.hdata);
     gl.uniform4fv(bgU.air, u.adata);
     gl.bindVertexArray(bgVao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1 + u.planets);
+    gl.disable(gl.BLEND);
+    gl.uniform1f(bgU.skyPass, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (u.planets > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(bgU.skyPass, 0);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, u.planets);
+    }
     gl.bindVertexArray(null);
     gl.disable(gl.BLEND);
   }
@@ -1377,7 +1390,7 @@ export function createWorlds(gl) {
           0.50 * Math.pow(1 - kk, 1.5) * calm, 0.30, 0);
       }
     }
-    if (frame.warm && fxCount === 0) {
+    if (frame.warm) {
       for (let kind = 0; kind < 4; kind += 1) {
         writeFx(-10000, -10000, 1, 1, 0, kind, [0, 0, 0], 0.0001, 0.05, 0.1);
       }
@@ -1386,6 +1399,7 @@ export function createWorlds(gl) {
 
   function drawEffects(frame) {
     if (!frame || !frame.state || !frame.width || !frame.height) return;
+    if (frame.reducedMotion && !frame.warm) return;
     buildFallFx(frame);
     if (fxCount === 0) return;
     gl.viewport(0, 0, frame.width, frame.height);

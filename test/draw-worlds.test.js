@@ -319,17 +319,19 @@ test('worlds use two draw calls at most and warm both programs first', () => {
   const worlds = createWorlds(gl);
   const state = flatState();
   worlds.draw(frame(state));
-  assert.equal(gl.draws, 1);
+  assert.equal(gl.draws, 2, 'sky pass plus instanced worlds');
+  assert.equal(gl.instanced, 1);
+  assert.equal(gl.instances[0], 3, 'one instance per world');
   worlds.drawEffects(frame(state));
-  assert.equal(gl.draws, 1, 'no fall means no additive pass');
+  assert.equal(gl.draws, 2, 'no fall means no additive pass');
 
   const warmGl = makeGl();
   const warmWorlds = createWorlds(warmGl);
   warmWorlds.draw(frame(state, { warm: true }));
   warmWorlds.drawEffects(frame(state, { warm: true }));
-  assert.equal(warmGl.draws, 2);
+  assert.equal(warmGl.draws, 4);
   assert.equal(warmGl.instanced, 2);
-  assert.equal(warmGl.instances[0], 4, 'one sky instance plus three worlds');
+  assert.equal(warmGl.instances[0], 3);
   assert.ok(warmGl.instances[1] >= 4);
 });
 
@@ -344,8 +346,9 @@ test('a planet fall uses the additive pass and stays inside the draw budget', ()
   const stateBefore = JSON.stringify(state);
   worlds.draw(frame(state, { flight }));
   worlds.drawEffects(frame(state, { flight }));
-  assert.equal(gl.draws, 2);
+  assert.equal(gl.draws, 3);
   assert.equal(gl.instanced, 2);
+  assert.equal(gl.instances[0], 3);
   assert.ok(gl.instances[1] > 0 && gl.instances[1] <= 1200);
   const fall = gl.uniforms.get('uFall[0]');
   assert.ok(fall[4] > 0 && fall[4] < 1, 'the falling world advances through its fall');
@@ -388,6 +391,9 @@ test('reduced motion asks the sky for calm and suppresses the capture wash', () 
   worlds.draw(frame(state, { flight, reducedMotion: true }));
   assert.equal(gl.uniforms.get('uCalm'), 1);
   assert.equal(gl.uniforms.get('uFlash'), 0);
+  const before = gl.draws;
+  worlds.drawEffects(frame(state, { flight, reducedMotion: true }));
+  assert.equal(gl.draws, before, 'reduced motion has no additive shock light');
   worlds.draw(frame(state, { flight, reducedMotion: false }));
   assert.equal(gl.uniforms.get('uCalm'), 0);
   assert.ok(gl.uniforms.get('uFlash') > 0);

@@ -76,6 +76,7 @@ export function createPage({ document, window }) {
   let endingResult = null;
   let endingRemaining = 0;
   let simpleCanvasCleared = false;
+  let fingerDown = false;
   const view = createGesture();
   view.labelScale = 1;
   let lookRenderer = null;
@@ -152,7 +153,7 @@ export function createPage({ document, window }) {
     if (look) view.look = look;
     else delete view.look;
     if (lookRenderer && lookRenderer.available) {
-      const drew = lookRenderer.draw({ state, flight, view, stepMode });
+      const drew = lookRenderer.draw({ state, flight, view, stepMode, touching: fingerDown });
       if (drew) {
         if (!simpleCanvasCleared) {
           if (typeof ctx.clearRect === 'function') {
@@ -169,6 +170,7 @@ export function createPage({ document, window }) {
 
   function resetView() {
     const pointerId = view.pointerId;
+    fingerDown = false;
     resetGesture(view);
     canvas.classList.remove('is-dragging');
     if (pointerId !== null && typeof canvas.releasePointerCapture === 'function') {
@@ -372,6 +374,10 @@ export function createPage({ document, window }) {
       return;
     }
     if (loopMode !== 'player') return;
+    if (!fingerDown) {
+      fingerDown = true;
+      drawNow();
+    }
     if (view.dragging) {
       if (event.pointerId !== view.pointerId) {
         cancelDrag();
@@ -442,11 +448,15 @@ export function createPage({ document, window }) {
   }
 
   function onWindowBlur() {
+    fingerDown = false;
     if (!view.dragging) return;
     cancelDrag();
   }
 
   function onVisibilityChange() {
+    if (document.hidden || document.visibilityState === 'hidden') {
+      fingerDown = false;
+    }
     if (!view.dragging) return;
     if (document.hidden || document.visibilityState === 'hidden') {
       cancelDrag();
@@ -460,6 +470,20 @@ export function createPage({ document, window }) {
 
   canvas.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointerdown', onEndingTap);
+  window.addEventListener('pointerdown', (event) => {
+    if (loopMode !== 'player') return;
+    if (!fingerDown) {
+      fingerDown = true;
+      drawNow();
+    }
+    void event;
+  });
+  window.addEventListener('pointerup', () => {
+    fingerDown = false;
+  });
+  window.addEventListener('pointercancel', () => {
+    fingerDown = false;
+  });
   window.addEventListener('resize', () => {
     if (state) drawNow();
   });
