@@ -326,10 +326,16 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
   const pointed =
     kind === 'fleet' || kind === 'hostile-fleet' || kind === 'attack';
   const tagPoint = pointed ? height * TAG_POINT : 0;
-  const threat =
-    kind === 'attack' || kind === 'hostile-fleet' ? THREAT_ICON_WIDTH : 0;
-  const threatIcon = threat ? size * threat : 0;
-  const threatGap = threat ? size * THREAT_ICON_GAP : 0;
+  const chevrons =
+    kind === 'attack' || kind === 'hostile-fleet'
+      ? 2
+      : kind === 'fleet'
+        ? 1
+        : 0;
+  const threatIcon =
+    chevrons > 0 ? size * (chevrons === 2 ? THREAT_ICON_WIDTH : 0.42) : 0;
+  const threatGap =
+    chevrons > 0 ? size * (chevrons === 2 ? THREAT_ICON_GAP : 0.16) : 0;
   const contentWidth =
     paddingX * 2 +
     markerRadius * 2 +
@@ -341,7 +347,10 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
     height,
     tagPoint * 2 + contentWidth,
   );
-  const pip = pointed ? POINTER_PIP_LENGTH * labelScale : 0;
+  const pip =
+    kind === 'attack' || kind === 'hostile-fleet'
+      ? POINTER_PIP_LENGTH * labelScale
+      : 0;
   const halfDiagonal = Math.hypot(width / 2, height / 2) + pip * 0.5;
   return {
     size,
@@ -354,6 +363,7 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
     tagPoint,
     threatIcon,
     threatGap,
+    chevrons,
     pip,
     halfDiagonal,
   };
@@ -730,6 +740,25 @@ function placeLabels(labels, obstacles, bounds) {
       maxY >= minY ? clamp(chosen.y, minY, maxY) : (bounds.minY + bounds.maxY) / 2;
     const placed = { ...label, x, y, rect: rectFromCenter(x, y, label.width, label.height) };
     obstacles.push({ kind: 'rect', ...placed.rect });
+    if (label.pip > 0 && label.pointerTarget) {
+      const dx = label.pointerTarget.x - x;
+      const dy = label.pointerTarget.y - y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const edge = Math.min(
+          Math.abs(ux) > 1e-5 ? label.width / 2 / Math.abs(ux) : Infinity,
+          Math.abs(uy) > 1e-5 ? label.height / 2 / Math.abs(uy) : Infinity,
+        );
+        obstacles.push({
+          kind: 'circle',
+          x: x + ux * (edge + label.pip),
+          y: y + uy * (edge + label.pip),
+          r: Math.max(2, label.pip * 0.6),
+        });
+      }
+    }
     placements.push(placed);
   }
   return placements;
@@ -1282,7 +1311,7 @@ function drawBadge(ctx, badge) {
 
   ctx.save();
 
-  if (badge.pointerTarget && pointed) {
+  if (badge.pointerTarget && (attack || hostileFleet)) {
     drawPointerPip(ctx, badge);
   }
 
@@ -1310,7 +1339,7 @@ function drawBadge(ctx, badge) {
   ctx.fill();
   if (attack || hostileFleet) {
     ctx.save();
-    ctx.globalAlpha = attack ? 0.18 : 0.11;
+    ctx.globalAlpha = attack ? 0.22 : 0.15;
     ctx.fillStyle = accent;
     ctx.fill();
     ctx.restore();
@@ -1364,6 +1393,7 @@ function drawBadge(ctx, badge) {
       badge.threatIcon,
       ownerLight(badge.owner),
       Math.max(1.2, size * 0.09),
+      badge.chevrons || 2,
     );
   }
   ctx.restore();
@@ -1409,12 +1439,23 @@ function drawPointerPip(ctx, badge) {
   ctx.restore();
 }
 
-function drawThreatChevrons(ctx, cx, cy, ux, uy, iconWidth, color, lineWidth) {
+function drawThreatChevrons(
+  ctx,
+  cx,
+  cy,
+  ux,
+  uy,
+  iconWidth,
+  color,
+  lineWidth,
+  chevrons = 2,
+) {
   const px = -uy;
   const py = ux;
-  const gap = iconWidth * 0.30;
-  const arm = iconWidth * 0.26;
-  const reach = iconWidth * 0.18;
+  const single = chevrons <= 1;
+  const gap = single ? 0 : iconWidth * 0.30;
+  const arm = iconWidth * (single ? 0.46 : 0.26);
+  const reach = iconWidth * (single ? 0.26 : 0.18);
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -1422,8 +1463,8 @@ function drawThreatChevrons(ctx, cx, cy, ux, uy, iconWidth, color, lineWidth) {
     ctx.strokeStyle = pass === 0 ? OUTLINE : color;
     ctx.globalAlpha = pass === 0 ? 0.85 : 1;
     ctx.lineWidth = pass === 0 ? lineWidth + 2 : lineWidth;
-    for (let i = 0; i < 2; i += 1) {
-      const ox = cx + (i - 0.5) * gap;
+    for (let i = 0; i < chevrons; i += 1) {
+      const ox = cx + (i - (chevrons - 1) / 2) * gap;
       const oy = cy;
       const tipX = ox + ux * reach;
       const tipY = oy + uy * reach;
