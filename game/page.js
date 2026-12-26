@@ -2,6 +2,7 @@ import { createMatch, step, winner, TICK_RATE, DT } from './rules/world.js';
 import { chooseOrders, autoOrders } from './rules/rival.js';
 import { draw, planetAt, VIEW_WIDTH, VIEW_HEIGHT } from './render.js';
 import { createFlight } from './draw/flight.js';
+import { createLook } from './draw/index.js';
 import {
   applyHit,
   canStartPointer,
@@ -46,6 +47,10 @@ function readSeed(raw) {
 export function createPage({ document, window }) {
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
+  const battleCanvas =
+    typeof document.getElementById === 'function' ? document.getElementById('battle') : null;
+  const marksCanvas =
+    typeof document.getElementById === 'function' ? document.getElementById('marks') : null;
   const startOverlay = document.getElementById('start-overlay');
   const endOverlay = document.getElementById('end-overlay');
   const endTitle = document.getElementById('end-title');
@@ -70,8 +75,29 @@ export function createPage({ document, window }) {
   let look = null;
   let endingResult = null;
   let endingRemaining = 0;
+  let simpleCanvasCleared = false;
+  let fingerDown = false;
   const view = createGesture();
   view.labelScale = 1;
+  let lookRenderer = null;
+  try {
+    lookRenderer = createLook({
+      document,
+      window,
+      gameCanvas: canvas,
+      battleCanvas,
+      marksCanvas,
+      params,
+      stepMode,
+      forceSimple: params.get('look') === 'simple',
+      onFallbackChange: () => {
+        simpleCanvasCleared = false;
+        if (state) drawNow();
+      },
+    });
+  } catch {
+    lookRenderer = null;
+  }
 
   document.documentElement.style.setProperty('--background', BACKGROUND);
   document.documentElement.style.setProperty('--text', TEXT);
@@ -126,11 +152,25 @@ export function createPage({ document, window }) {
     }
     if (look) view.look = look;
     else delete view.look;
+    if (lookRenderer && lookRenderer.available) {
+      const drew = lookRenderer.draw({ state, flight, view, stepMode, touching: fingerDown });
+      if (drew) {
+        if (!simpleCanvasCleared) {
+          if (typeof ctx.clearRect === 'function') {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          }
+          simpleCanvasCleared = true;
+        }
+        return;
+      }
+    }
+    simpleCanvasCleared = false;
     draw(ctx, state, view);
   }
 
   function resetView() {
     const pointerId = view.pointerId;
+    fingerDown = false;
     resetGesture(view);
     canvas.classList.remove('is-dragging');
     if (pointerId !== null && typeof canvas.releasePointerCapture === 'function') {
@@ -261,12 +301,14 @@ export function createPage({ document, window }) {
     flight = createFlight(state);
     playerOrders = [];
     look = null;
+    if (lookRenderer) lookRenderer.look(null, null, null);
+    if (lookRenderer && typeof lookRenderer.reset === 'function') lookRenderer.reset();
     endingResult = null;
     endingRemaining = 0;
     resetView();
+    drawNow();
     startOverlay.hidden = true;
     endOverlay.hidden = true;
-    drawNow();
     startClock('player');
   }
 
@@ -332,6 +374,10 @@ export function createPage({ document, window }) {
       return;
     }
     if (loopMode !== 'player') return;
+    if (!fingerDown) {
+      fingerDown = true;
+      drawNow();
+    }
     if (view.dragging) {
       if (event.pointerId !== view.pointerId) {
         cancelDrag();
@@ -402,11 +448,15 @@ export function createPage({ document, window }) {
   }
 
   function onWindowBlur() {
+    fingerDown = false;
     if (!view.dragging) return;
     cancelDrag();
   }
 
   function onVisibilityChange() {
+    if (document.hidden || document.visibilityState === 'hidden') {
+      fingerDown = false;
+    }
     if (!view.dragging) return;
     if (document.hidden || document.visibilityState === 'hidden') {
       cancelDrag();
@@ -420,6 +470,23 @@ export function createPage({ document, window }) {
 
   canvas.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointerdown', onEndingTap);
+  window.addEventListener('pointerdown', (event) => {
+    if (loopMode !== 'player') return;
+    if (!fingerDown) {
+      fingerDown = true;
+      drawNow();
+    }
+    void event;
+  });
+  window.addEventListener('pointerup', () => {
+    fingerDown = false;
+  });
+  window.addEventListener('pointercancel', () => {
+    fingerDown = false;
+  });
+  window.addEventListener('resize', () => {
+    if (state) drawNow();
+  });
   canvas.addEventListener('lostpointercapture', onLostPointerCapture);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
@@ -474,6 +541,10 @@ export function createPage({ document, window }) {
           Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nw) && nw > 0
             ? { x: nx, y: ny, width: nw }
             : null;
+        if (lookRenderer && typeof lookRenderer.look === 'function') {
+          if (look) lookRenderer.look(look.x, look.y, look.width);
+          else lookRenderer.look(null, null, null);
+        }
         return look;
       },
     };
@@ -481,12 +552,12 @@ export function createPage({ document, window }) {
 
     if (hasScene && !stepMode) startClock('demo');
   } else {
-    startOverlay.hidden = false;
-    endOverlay.hidden = true;
     state = createMatch({ seed: initialSeed });
     flight = createFlight(state);
     resetView();
     drawNow();
+    startOverlay.hidden = false;
+    endOverlay.hidden = true;
   }
 
   return {
