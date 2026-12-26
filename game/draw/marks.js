@@ -1892,7 +1892,7 @@ function computeLayout({
     const bubbleRadius = shieldRadiusFor(info.extent, ringScale, zoom);
     const baseAngle = Math.PI / 4;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseClear = bubbleRadius + 4 * scale;
+    const baseClear = bubbleRadius + 6 * scale;
     const baseDistance = baseClear + support;
     labels.push({
       target: 'shield',
@@ -2275,7 +2275,7 @@ function drawRaisedShield(
   ctx.arc(x, y, radius, 0, TAU);
   ctx.strokeStyle = SHIELD_GLOW;
   ctx.globalAlpha = 0.22 + 0.55 * pulse + 0.26 * steadyHit;
-  ctx.lineWidth = (12 + 10 * pulse + 4 * steadyHit) * ringScale;
+  ctx.lineWidth = (12 + 8 * pulse + 4 * steadyHit) * ringScale;
   ctx.stroke();
 
   // Wide translucent band, then a dark separator and the quiet rim.

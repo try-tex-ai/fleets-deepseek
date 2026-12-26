@@ -458,7 +458,7 @@ function drawFallbackRaisedShield(
   ctx.arc(x, y, r, 0, TAU);
   ctx.strokeStyle = SHIELD_GLOW;
   ctx.globalAlpha = 0.22 + 0.55 * pulse + 0.26 * steady;
-  ctx.lineWidth = (12 + 10 * pulse + 4 * steady) * ringScale;
+  ctx.lineWidth = (12 + 8 * pulse + 4 * steady) * ringScale;
   ctx.stroke();
 
   ctx.beginPath();
@@ -1138,7 +1138,7 @@ function shieldClockMetrics(ctx, planet, center, radius, labelScale) {
   const support =
     Math.abs(Math.cos(angle)) * (width / 2) +
     Math.abs(Math.sin(angle)) * (height / 2);
-  const distance = radius + 4 * labelScale + support;
+  const distance = radius + 6 * labelScale + support;
   const x = center.x + Math.cos(angle) * distance;
   const y = center.y + Math.sin(angle) * distance;
   return {
