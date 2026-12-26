@@ -22,6 +22,7 @@ import {
   PLANET_DRAW_SCALE,
   SOURCE_HIGHLIGHT,
   TARGET_HIGHLIGHT,
+  BADGE_FILL,
 } from '../game/theme.js';
 import {
   VIEW_WIDTH,
@@ -697,6 +698,15 @@ test('createMarks draws HUD then the drag last, at every scale and with reduced 
   assert.ok(
     targetStrokes[targetStrokes.length - 1].index > lastFillRect,
     'the drag is drawn after the HUD',
+  );
+  const fleetFill = calls.findIndex(
+    (call, index) =>
+      index > lastFillRect && call.name === 'fill' && call.fillStyle === BADGE_FILL,
+  );
+  assert.ok(fleetFill > lastFillRect, 'flying fleet numbers are drawn over the HUD');
+  assert.ok(
+    fleetFill < targetStrokes[0].index,
+    'flying fleet numbers are drawn under the drag',
   );
   const sourceStrokes = calls
     .map((call, index) => ({ call, index }))
