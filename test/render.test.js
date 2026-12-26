@@ -1418,6 +1418,36 @@ test('simple fallback draws a raised shield, its seconds readout and paced hit r
   draw(again, state, { labelScale: 1 });
   assert.deepEqual(again.calls, ctx.calls, 'the simple shield draw is deterministic');
 
+  const pillCtx = new GeometryContext2D();
+  draw(pillCtx, state, { labelScale: 1.4 });
+  const pills = pillCtx.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === BADGE_FILL,
+  );
+  assert.ok(
+    pills.length >= state.planets.length + 1,
+    'planet counts and the shield time pill draw',
+  );
+  const bankShape = pillCtx.shapes.find(
+    (shape) => shape.kind === 'fill' && shape.style === 'rgba(3, 8, 16, 0.86)',
+  );
+  assert.ok(bankShape, 'the fallback shield bank draws its backdrop');
+  for (const pill of pills) {
+    assert.equal(
+      shapesOverlap(pill, bankShape),
+      false,
+      'count and time pills stay clear of the shield bank',
+    );
+  }
+  const shieldAtPhone = fallbackShieldGeometry(state, 2, 1.4);
+  assert.ok(
+    pills.some(
+      (pill) =>
+        Math.abs(pill.cx - shieldAtPhone.center.x) < 1 &&
+        pill.cy < shieldAtPhone.center.y - shieldAtPhone.radius,
+    ),
+    'a seconds pill sits over the shielded planet',
+  );
+
   const calmA = new FakeContext2D();
   const calmB = new FakeContext2D();
   draw(calmA, state, { labelScale: 1, reducedMotion: true });
