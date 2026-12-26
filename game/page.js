@@ -1,12 +1,25 @@
-import { createMatch, step, winner, TICK_RATE, DT } from './rules/world.js';
+import {
+  canRaiseShield,
+  createMatch,
+  raiseShield,
+  step,
+  winner,
+  TICK_RATE,
+  DT,
+} from './rules/world.js';
 import { chooseOrders, autoOrders } from './rules/rival.js';
 import { draw, planetAt, VIEW_WIDTH, VIEW_HEIGHT } from './render.js';
 import { createFlight } from './draw/flight.js';
 import { createLook } from './draw/index.js';
 import {
+  advanceHold,
   applyHit,
+  beginHold,
   canStartPointer,
+  clearHold,
+  consumeGesture,
   createGesture,
+  holdMovedBeyondSlop,
   resetGesture,
   sampleSegment,
   startGesture,
@@ -28,6 +41,9 @@ const MAX_STEPS_PER_FRAME = 5;
 const MAX_FRAME_SECONDS = MAX_STEPS_PER_FRAME / TICK_RATE;
 const MAX_LABEL_SCALE = 1.4;
 const END_HOLD_TICKS = 4 * TICK_RATE;
+export const SCENE_SHIELDS = {
+  shield: { planet: 6, raiseAtTick: 4390 },
+};
 const PREVENTED_GESTURES = [
   'touchmove',
   'contextmenu',
@@ -60,8 +76,11 @@ export function createPage({ document, window }) {
 
   const params = new URLSearchParams(window.location.search);
   const hasScene = params.has('scene');
+  const sceneName = hasScene ? params.get('scene') : null;
   const stepMode = params.get('step') === '1';
   const sceneMode = hasScene || stepMode;
+  const sceneShield = sceneMode && sceneName ? SCENE_SHIELDS[sceneName] || null : null;
+  let sceneShieldRaised = false;
 
   const initialSeed = readSeed(params.get('seed'));
   let nextNormalSeed = (initialSeed + 1) >>> 0;
@@ -182,6 +201,27 @@ export function createPage({ document, window }) {
     }
   }
 
+  function clearConsumedPointer() {
+    if (view.consumedPointerId === null) return false;
+    const pointerId = view.consumedPointerId;
+    view.consumedPointerId = null;
+    view.touch = false;
+    view.pointerType = null;
+    if (typeof canvas.releasePointerCapture === 'function') {
+      try {
+        canvas.releasePointerCapture(pointerId);
+      } catch {
+        // The pointer may already be released or never captured.
+      }
+    }
+    return true;
+  }
+
+  function consumeCurrentGesture() {
+    consumeGesture(view);
+    canvas.classList.remove('is-dragging');
+  }
+
   function stopClock() {
     loopMode = null;
     if (frameHandle !== null) window.cancelAnimationFrame(frameHandle);
@@ -201,6 +241,28 @@ export function createPage({ document, window }) {
     playerOrders = [];
     step(state, [...pending, ...chooseOrders(state, 1)]);
     if (flight) flight.step(state);
+    if (!winner(state)) advanceHeldShield();
+  }
+
+  function advanceHeldShield() {
+    if (!view.hold) return;
+    const planetId = view.hold.planetId;
+    const canRaise = canRaiseShield(state, planetId);
+    if (advanceHold(view, canRaise) === 'raise') {
+      raiseShield(state, planetId);
+      consumeCurrentGesture();
+    }
+  }
+
+  function applySceneShield() {
+    if (!sceneShield || sceneShieldRaised || !state) return;
+    if (state.tick < sceneShield.raiseAtTick) return;
+    sceneShieldRaised = true;
+    if (state.tick !== sceneShield.raiseAtTick) return;
+    const planet = planetForId(sceneShield.planet);
+    if (planet && planet.owner === 0 && canRaiseShield(state, planet.id)) {
+      raiseShield(state, planet.id);
+    }
   }
 
   function clockFrame(now) {
@@ -225,6 +287,7 @@ export function createPage({ document, window }) {
             (event) => event.type === 'capture' && event.tick === state.tick,
           );
           if (captured) {
+            resetView();
             endingResult = result;
             endingRemaining = END_HOLD_TICKS;
             loopMode = 'ending';
@@ -242,6 +305,7 @@ export function createPage({ document, window }) {
         }
       } else {
         step(state, autoOrders(state));
+        applySceneShield();
         if (flight) flight.step(state);
         if (window.fleets) window.fleets.tick = state.tick;
       }
@@ -378,6 +442,7 @@ export function createPage({ document, window }) {
       fingerDown = true;
       drawNow();
     }
+    if (view.consumedPointerId !== null) return;
     if (view.dragging) {
       if (event.pointerId !== view.pointerId) {
         cancelDrag();
@@ -393,6 +458,7 @@ export function createPage({ document, window }) {
 
     event.preventDefault();
     startGesture(view, { pointerId: event.pointerId, pointerType, hit, point });
+    beginHold(view, hit, point, canRaiseShield(state, hit));
     canvas.classList.add('is-dragging');
     if (typeof canvas.setPointerCapture === 'function') {
       try {
@@ -415,14 +481,34 @@ export function createPage({ document, window }) {
     if (event.pointerId !== view.pointerId) return;
     const point = eventPoint(event);
     if (!point) return;
+    if (view.hold) {
+      if (!holdMovedBeyondSlop(view, point)) {
+        view.hold.canRaise = canRaiseShield(state, view.hold.planetId);
+        return;
+      }
+      clearHold(view);
+    }
     trackPoint(point, view.touch);
     drawNow();
   }
 
   function onPointerUp(event) {
+    if (view.consumedPointerId !== null && event.pointerId === view.consumedPointerId) {
+      clearConsumedPointer();
+      drawNow();
+      return;
+    }
     if (!view.dragging || loopMode !== 'player') return;
     if (event.pointerId !== view.pointerId) return;
     const point = eventPoint(event);
+    if (view.hold) {
+      if (!point || !holdMovedBeyondSlop(view, point)) {
+        resetView();
+        drawNow();
+        return;
+      }
+      clearHold(view);
+    }
     if (point) {
       trackPoint(point, view.touch);
     } else {
@@ -438,8 +524,14 @@ export function createPage({ document, window }) {
   }
 
   function onPointerCancel(event) {
-    if (!view.dragging || event.pointerId !== view.pointerId) return;
-    cancelDrag();
+    if (view.dragging && event.pointerId === view.pointerId) {
+      cancelDrag();
+      return;
+    }
+    if (view.consumedPointerId !== null && event.pointerId === view.consumedPointerId) {
+      clearConsumedPointer();
+      drawNow();
+    }
   }
 
   function onLostPointerCapture(event) {
@@ -449,17 +541,23 @@ export function createPage({ document, window }) {
 
   function onWindowBlur() {
     fingerDown = false;
-    if (!view.dragging) return;
-    cancelDrag();
+    if (view.dragging) {
+      cancelDrag();
+      return;
+    }
+    if (clearConsumedPointer()) drawNow();
   }
 
   function onVisibilityChange() {
     if (document.hidden || document.visibilityState === 'hidden') {
       fingerDown = false;
     }
-    if (!view.dragging) return;
     if (document.hidden || document.visibilityState === 'hidden') {
-      cancelDrag();
+      if (view.dragging) {
+        cancelDrag();
+      } else if (clearConsumedPointer()) {
+        drawNow();
+      }
     }
   }
 
@@ -513,6 +611,7 @@ export function createPage({ document, window }) {
     endOverlay.hidden = true;
     state = createMatch({ seed: initialSeed });
     flight = createFlight(state);
+    applySceneShield();
     resetView();
     drawNow();
 
@@ -525,7 +624,10 @@ export function createPage({ document, window }) {
           ? Math.max(0, Math.floor(Number(n)))
           : 0;
         for (let i = 0; i < count; i += 1) {
-          if (!winner(state)) step(state, autoOrders(state));
+          if (!winner(state)) {
+            step(state, autoOrders(state));
+            applySceneShield();
+          }
           if (flight) flight.step(state);
         }
         drawNow();

@@ -60,5 +60,12 @@
     "ticks": 3960,
     "about": "More than 200 ships, over the whole map and in a great fight at planet 6.",
     "motion": { "every": 12, "frames": 12 }
+  },
+  {
+    "name": "shield",
+    "seed": 1,
+    "ticks": 4510,
+    "about": "Your planet 6 is under attack while a raised shield holds it.",
+    "motion": { "every": 12, "frames": 12 }
   }
 ]
