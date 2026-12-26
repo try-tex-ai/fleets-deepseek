@@ -1437,6 +1437,7 @@ const SHIELD_GLOW = '#2b9fe0';
 const SHIELD_REFUSE = '#ff7a5c';
 const SHIELD_REFUSE_LIGHT = '#ffd6ad';
 const SHIELD_BANK_FILL = 'rgba(3, 8, 16, 0.86)';
+const SHIELD_CLOCK_FILL = 'rgba(4, 18, 30, 0.95)';
 const FULL_CAMERA = { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT };
 
 function shieldSceneState(ticks = 2490) {
@@ -1516,6 +1517,30 @@ function arcsAt(calls, cx, cy, radius) {
         Math.abs(call.args[1] - cy) < 0.6 &&
         Math.abs(call.args[2] - radius) < 0.8,
     );
+}
+
+function pointToRectGap(px, py, rect) {
+  const nx = Math.max(rect.minX, Math.min(px, rect.maxX));
+  const ny = Math.max(rect.minY, Math.min(py, rect.maxY));
+  return Math.hypot(px - nx, py - ny);
+}
+
+function wrappedAngle(a) {
+  let value = a % (Math.PI * 2);
+  if (value > Math.PI) value -= Math.PI * 2;
+  if (value <= -Math.PI) value += Math.PI * 2;
+  return value;
+}
+
+function whiteSparkBearing(calls, cx, cy, radius) {
+  for (const { call, index } of arcsAt(calls, cx, cy, radius)) {
+    const stroke = strokeAfterArc(calls, index);
+    if (!stroke || stroke.strokeStyle !== '#ffffff') continue;
+    if (call.args[4] - call.args[3] < Math.PI) {
+      return (call.args[3] + call.args[4]) / 2;
+    }
+  }
+  return null;
 }
 
 test('a raised shield draws a layered bubble, a seconds readout and a shrinking duration arc', () => {
@@ -2003,4 +2028,342 @@ test('shieldHit paces one crisp impact per beat and stays still under reduced mo
   const a = drawMarksWith(null, state, { labelScale: 1.4 }, 2490);
   const b = drawMarksWith(null, state, { labelScale: 1.4 }, 2490);
   assert.deepEqual(b.calls, a.calls, 'the shielded draw is deterministic');
+});
+
+test('a shield hit throbs the whole bubble, strengthens the halo, and sparks clear of every badge', () => {
+  const state = shieldSceneState(2490);
+  const layout = layoutMarks({ state, labelScale: 1.4 });
+  const { info, radius, ringScale } = shieldRadiusForTest(state, 2, 1.4);
+  const quiet = structuredClone(state);
+  quiet.events = quiet.events.filter((event) => event.type !== 'shieldHit');
+
+  const hitDraw = drawMarksWith(null, state, { labelScale: 1.4 }, 2490);
+  const quietDraw = drawMarksWith(null, quiet, { labelScale: 1.4 }, 2490);
+  const ringStroke = (draw, style) => {
+    for (const { index } of arcsAt(
+      draw.calls,
+      info.center.x,
+      info.center.y,
+      radius,
+    )) {
+      const stroke = strokeAfterArc(draw.calls, index);
+      if (stroke && stroke.strokeStyle === style) return stroke;
+    }
+    return null;
+  };
+  const hitHalo = ringStroke(hitDraw, SHIELD_GLOW);
+  const quietHalo = ringStroke(quietDraw, SHIELD_GLOW);
+  assert.ok(hitHalo && quietHalo, 'the bubble draws its halo with and without a hit');
+  assert.ok(
+    hitHalo.lineWidth > quietHalo.lineWidth * 1.5,
+    'a hit swells the halo around the whole bubble',
+  );
+  assert.ok(
+    hitHalo.globalAlpha > quietHalo.globalAlpha + 0.25,
+    'a hit brightens the halo around the whole bubble',
+  );
+
+  const innerRadius = radius - 4.4 * ringScale;
+  const innerFlash = (draw) =>
+    arcsAt(draw.calls, info.center.x, info.center.y, innerRadius).filter(
+      ({ call, index }) => {
+        const stroke = strokeAfterArc(draw.calls, index);
+        return (
+          stroke &&
+          stroke.strokeStyle === SHIELD_CORE &&
+          Math.abs(call.args[3]) < 1e-6 &&
+          Math.abs(call.args[4] - Math.PI * 2) < 1e-4 &&
+          stroke.globalAlpha > 0.5
+        );
+      },
+    );
+  assert.ok(
+    innerFlash(hitDraw).length >= 1,
+    'a hit flashes the inner pressure shell all the way round',
+  );
+  assert.equal(
+    innerFlash(quietDraw).length,
+    0,
+    'no whole-bubble flash draws without a hit',
+  );
+  assert.equal(
+    whiteSparkBearing(quietDraw.calls, info.center.x, info.center.y, radius),
+    null,
+    'no spark draws without a hit',
+  );
+
+  const blockers = layout.placements.filter((placement) => placement.rect);
+  for (let tick = 2490; tick <= 2499; tick += 1) {
+    const live = structuredClone(state);
+    live.tick = tick;
+    live.events = live.events.filter(
+      (event) => event.type !== 'shieldHit' || event.tick <= tick,
+    );
+    live.events.push({ type: 'shieldHit', planet: 2, owner: 0, tick });
+    const draw = drawMarksWith(null, live, { labelScale: 1.4 }, tick);
+    const bearing = whiteSparkBearing(
+      draw.calls,
+      info.center.x,
+      info.center.y,
+      radius,
+    );
+    assert.ok(Number.isFinite(bearing), `tick ${tick} draws a white impact spark`);
+    const sx = info.center.x + Math.cos(bearing) * radius;
+    const sy = info.center.y + Math.sin(bearing) * radius;
+    for (const placement of blockers) {
+      assert.ok(
+        pointToRectGap(sx, sy, placement.rect) > 6,
+        `tick ${tick} spark clears ${placement.target} badge`,
+      );
+    }
+  }
+
+  const hitCalm = drawMarksWith(null, state, { labelScale: 1.4 }, 2490, true);
+  const quietCalm = drawMarksWith(null, quiet, { labelScale: 1.4 }, 2490, true);
+  const calmHalo = ringStroke(hitCalm, SHIELD_GLOW);
+  const quietCalmHalo = ringStroke(quietCalm, SHIELD_GLOW);
+  assert.ok(
+    calmHalo.lineWidth > quietCalmHalo.lineWidth &&
+      calmHalo.globalAlpha > quietCalmHalo.globalAlpha + 0.1,
+    'reduced motion keeps a steady, stronger halo without flicker',
+  );
+  assert.equal(
+    arcsAt(hitCalm.calls, info.center.x, info.center.y, radius).filter(
+      ({ call }) => call.args[2] > radius + 0.8,
+    ).length,
+    0,
+    'reduced motion drops the shock ripple',
+  );
+  const calmFlare = arcsAt(
+    hitCalm.calls,
+    info.center.x,
+    info.center.y,
+    radius,
+  ).filter(({ call, index }) => {
+    const stroke = strokeAfterArc(hitCalm.calls, index);
+    return (
+      stroke &&
+      stroke.strokeStyle === SHIELD_CORE &&
+      Math.abs(call.args[4] - call.args[3] - 0.84) < 1e-3
+    );
+  });
+  assert.ok(calmFlare.length >= 1, 'reduced motion keeps one steady flare');
+  for (const { index } of calmFlare) {
+    const stroke = strokeAfterArc(hitCalm.calls, index);
+    assert.ok(
+      stroke.globalAlpha >= 0.55 && stroke.globalAlpha <= 0.9,
+      'the steady reduced-motion flare is brighter than a glint and still calm',
+    );
+  }
+});
+
+test('the shield clock is a ring-attached timer and contested worlds keep it clear of count and attack badges', () => {
+  const state = shieldSceneState(2490);
+  state.planets[2].ships = 10;
+  state.fleets.push({
+    id: 901,
+    owner: 1,
+    kind: 'basic',
+    count: 24,
+    planet: null,
+    target: 2,
+    x: 320,
+    y: 300,
+    angle: 0,
+  });
+  const unshielded = structuredClone(state);
+  unshielded.planets[2].shieldTicks = 0;
+
+  for (const scale of [1, 1.4]) {
+    const layout = layoutMarks({ state, labelScale: scale });
+    const bare = layoutMarks({ state: unshielded, labelScale: scale });
+    const planet2 = layout.viewPlanets.byId.get(2);
+    const planetBadge = layout.planetsById.get(2);
+    const attackBadge = layout.attacksByKey.get('2:1');
+    const clock = layout.shieldsById.get(2);
+    assert.ok(planetBadge && attackBadge && clock);
+    assert.equal(clock.target, 'shield');
+    assert.equal(clock.kind, 'shield');
+    assert.equal(clock.attached, true);
+    assert.equal(clock.clock, true);
+    assert.equal(clock.shape, undefined, 'the timer has no owner-shape marker');
+
+    const bubble = shieldRadiusForTest(state, 2, scale).radius;
+    assert.ok(Math.abs(clock.bubbleRadius - bubble) < 1e-6);
+    assert.ok(
+      Math.abs(
+        Math.hypot(
+          clock.rimPoint.x - planet2.center.x,
+          clock.rimPoint.y - planet2.center.y,
+        ) - bubble,
+      ) < 1e-6,
+      'the clock anchors on the bubble rim',
+    );
+    const clockDistance = Math.hypot(
+      clock.x - planet2.center.x,
+      clock.y - planet2.center.y,
+    );
+    assert.ok(
+      clockDistance > bubble &&
+        clockDistance < bubble + clock.halfDiagonal + 12 * scale,
+      'the clock capsule sits just outside the bubble it belongs to',
+    );
+    assert.ok(
+      clock.rect.minX >= 0 &&
+        clock.rect.minY >= 0 &&
+        clock.rect.maxX <= VIEW_WIDTH &&
+        clock.rect.maxY <= VIEW_HEIGHT,
+    );
+
+    assert.ok(
+      pointToRectGap(
+        planet2.center.x,
+        planet2.center.y,
+        attackBadge.rect,
+      ) >
+        bubble + 2 * scale,
+      'the attack badge clears the bubble instead of crowding its rim',
+    );
+    const attackAngle = Math.atan2(
+      attackBadge.y - planet2.center.y,
+      attackBadge.x - planet2.center.x,
+    );
+    assert.ok(
+      Math.abs(wrappedAngle(clock.anchorAngle - attackAngle)) > Math.PI / 3,
+      'the attack badge and shield clock occupy separate arcs of the rim',
+    );
+
+    for (const placement of layout.placements) {
+      assert.ok(
+        !rectsOverlap(placement.rect, clock.rect) ||
+          placement === clock,
+        `the shield clock clears ${placement.target} badge`,
+      );
+    }
+    for (let i = 0; i < layout.placements.length; i += 1) {
+      for (let j = i + 1; j < layout.placements.length; j += 1) {
+        assert.equal(
+          rectsOverlap(layout.placements[i].rect, layout.placements[j].rect),
+          false,
+          `placements stay apart at scale ${scale}`,
+        );
+      }
+    }
+    const hud = hudLayout(state, scale);
+    for (const badge of [planetBadge, attackBadge, clock]) {
+      for (const rect of hud.rects) {
+        assert.equal(
+          rectsOverlap(badge.rect, rect),
+          false,
+          `${badge.target} clears the HUD at scale ${scale}`,
+        );
+      }
+    }
+
+    for (const planet of state.planets) {
+      const shown = layout.planetsById.get(planet.id);
+      const bareBadge = bare.planetsById.get(planet.id);
+      assert.ok(shown && bareBadge);
+      assert.equal(shown.x, bareBadge.x, 'raising a shield never moves a planet count');
+      assert.equal(shown.y, bareBadge.y, 'raising a shield never moves a planet count');
+      assert.equal(shown.width, bareBadge.width, 'planet count width is unchanged');
+      assert.equal(shown.height, bareBadge.height, 'planet count size is unchanged');
+    }
+
+    assert.ok(layout.fleetPlacements.length > 0, 'flying fleets are in play');
+    for (const fleetBadge of layout.fleetPlacements) {
+      assert.ok(
+        Math.abs(fleetBadge.x - fleetBadge.anchor.x) < 1e-9 &&
+          Math.abs(fleetBadge.y - (fleetBadge.anchor.y - 26 * scale)) < 1e-9,
+        'flying fleet numbers keep their fixed offset while a shield is up',
+      );
+    }
+
+    const tracked = trackingContext();
+    const drawn = drawMarksWith(tracked, state, { labelScale: scale }, 2490);
+    const drawnClock = drawn.layout.shieldsById.get(2);
+    const fillsInClock = (style) =>
+      tracked.calls.filter(
+        (call) =>
+          call.name === 'fill' &&
+          call.fillStyle === style &&
+          call.bounds &&
+          rectsOverlap(call.bounds, drawnClock.rect),
+      );
+    assert.equal(
+      fillsInClock(SHIELD_CLOCK_FILL).length,
+      1,
+      'the clock draws its own cool shield capsule',
+    );
+    assert.equal(
+      fillsInClock(BADGE_FILL).length,
+      0,
+      'the clock is not another fleet-style count pill',
+    );
+
+    const { calls } = drawMarksWith(null, state, { labelScale: scale }, 2490);
+    const iconX =
+      drawnClock.x - drawnClock.width / 2 + drawnClock.paddingX + drawnClock.iconRadius;
+    const iconStyles = calls
+      .map((call, index) => ({ call, index }))
+      .filter(
+        ({ call }) =>
+          call.name === 'arc' &&
+          Math.abs(call.args[0] - iconX) < 0.6 &&
+          Math.abs(call.args[1] - drawnClock.y) < 0.6 &&
+          Math.abs(call.args[2] - drawnClock.iconRadius) < 0.6,
+      )
+      .map(({ index }) => strokeAfterArc(calls, index))
+      .filter(Boolean)
+      .map((stroke) => stroke.strokeStyle);
+    assert.ok(
+      iconStyles.includes(SHIELD_RIM) && iconStyles.includes(SHIELD_CORE),
+      'the clock face shows remaining time beside the seconds readout',
+    );
+    const stem = pathStrokes(calls).some(
+      (stroke) =>
+        stroke.strokeStyle === SHIELD_RIM &&
+        stroke.segments.some(
+          (segment) =>
+            Math.min(
+              Math.hypot(
+                segment.from.x - drawnClock.rimPoint.x,
+                segment.from.y - drawnClock.rimPoint.y,
+              ),
+              Math.hypot(
+                segment.to.x - drawnClock.rimPoint.x,
+                segment.to.y - drawnClock.rimPoint.y,
+              ),
+            ) < 2 * scale,
+        ),
+    );
+    assert.ok(stem, 'a stem joins the clock capsule to the bubble rim');
+  }
+});
+
+test('unshielded matches draw no shield clock or shieldHit reaction', () => {
+  const base = sceneState('battle');
+  const layout = layoutMarks({ state: base, labelScale: 1.4 });
+  assert.equal(layout.shieldsById.size, 0);
+  assert.equal(
+    layout.placements.some((placement) => placement.kind === 'shield'),
+    false,
+  );
+  const stray = structuredClone(base);
+  stray.events = (stray.events || []).concat([
+    { type: 'shieldHit', planet: 0, owner: 1, tick: stray.tick },
+  ]);
+  const plain = drawMarksWith(null, base, { labelScale: 1.4 }, base.tick);
+  const withStrayHit = drawMarksWith(null, stray, { labelScale: 1.4 }, stray.tick);
+  assert.deepEqual(
+    withStrayHit.calls,
+    plain.calls,
+    'shieldHit events draw nothing when no shield is raised',
+  );
+  assert.equal(
+    plain.calls.some(
+      (call) => call.name === 'fill' && call.fillStyle === SHIELD_CLOCK_FILL,
+    ),
+    false,
+  );
 });
