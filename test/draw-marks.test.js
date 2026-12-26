@@ -13,6 +13,7 @@ import {
   hudLayout,
   layoutMarks,
   sendCountFor,
+  dragPlan,
   createMarks,
 } from '../game/draw/marks.js';
 import {
@@ -23,6 +24,7 @@ import {
   SOURCE_HIGHLIGHT,
   TARGET_HIGHLIGHT,
   BADGE_FILL,
+  OUTLINE,
 } from '../game/theme.js';
 import {
   VIEW_WIDTH,
@@ -142,6 +144,121 @@ function fakeContext() {
 function fakeCanvas(width = 844, height = 390) {
   const ctx = fakeContext();
   return { width, height, getContext: () => ctx, ctx };
+}
+
+function trackingContext() {
+  const calls = [];
+  let points = [];
+  let fillStyle = '';
+  let strokeStyle = '';
+  let lineWidth = 1;
+  let globalAlpha = 1;
+  const push = (x, y) => {
+    const nx = Number(x);
+    const ny = Number(y);
+    if (Number.isFinite(nx) && Number.isFinite(ny)) points.push({ x: nx, y: ny });
+  };
+  const bounds = () => {
+    if (points.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const point of points) {
+      if (point.x < minX) minX = point.x;
+      if (point.y < minY) minY = point.y;
+      if (point.x > maxX) maxX = point.x;
+      if (point.y > maxY) maxY = point.y;
+    }
+    return { minX, minY, maxX, maxY };
+  };
+  const ctx = {
+    calls,
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(value) {
+      fillStyle = value;
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(value) {
+      strokeStyle = value;
+    },
+    get lineWidth() {
+      return lineWidth;
+    },
+    set lineWidth(value) {
+      lineWidth = value;
+    },
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(value) {
+      globalAlpha = value;
+    },
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    beginPath() {
+      points = [];
+    },
+    closePath() {},
+    moveTo(x, y) {
+      push(x, y);
+    },
+    lineTo(x, y) {
+      push(x, y);
+    },
+    quadraticCurveTo(cx, cy, x, y) {
+      push(cx, cy);
+      push(x, y);
+    },
+    arc(x, y, r) {
+      push(x - r, y - r);
+      push(x + r, y + r);
+    },
+    rect(x, y, w, h) {
+      push(x, y);
+      push(x + w, y + h);
+    },
+    clip() {},
+    fill() {
+      calls.push({
+        name: 'fill',
+        fillStyle: typeof fillStyle === 'string' ? fillStyle : 'gradient',
+        globalAlpha,
+        bounds: bounds(),
+      });
+    },
+    stroke() {
+      calls.push({
+        name: 'stroke',
+        strokeStyle,
+        lineWidth,
+        globalAlpha,
+        bounds: bounds(),
+      });
+    },
+    fillRect() {},
+    setLineDash() {},
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    fillText() {
+      throw new Error('marks must use stroke glyphs, not fillText');
+    },
+    strokeText() {
+      throw new Error('marks must use stroke glyphs, not strokeText');
+    },
+  };
+  return ctx;
 }
 
 function silentContext() {
@@ -452,6 +569,266 @@ test('sendCountFor matches half of each orbiting fleet', () => {
   assert.ok(expected > 0);
   assert.equal(sendCountFor(state, 0), expected);
   assert.equal(sendCountFor(state, 3), 0, 'neutral worlds send nothing');
+});
+
+test('touch drag is a bold outlined white-gold beam with big arrows, start nodes and a target reticle', () => {
+  const state = sceneState('battle');
+  const view = {
+    sources: [0, 2],
+    pointer: { x: 900, y: 360 },
+    target: 6,
+  };
+  const touch = dragPlan({ state, view, touch: true, labelScale: 1.4 });
+  const mouse = dragPlan({ state, view, touch: false, labelScale: 1 });
+  assert.ok(touch && mouse);
+  assert.equal(touch.lines.length, 2);
+
+  const tm = touch.metrics;
+  assert.ok(tm.lineHalo > tm.lineGlow && tm.lineGlow > tm.lineOutline, 'soft halo surrounds the outline');
+  assert.ok(tm.lineOutline > tm.lineCore && tm.lineCore > tm.lineSpark, 'thick dark outline around a white-gold core');
+  assert.ok(tm.lineOutline >= 15, `touch outline is thick (${tm.lineOutline})`);
+  assert.ok(tm.lineCore >= 8, `touch core is bright and thick (${tm.lineCore})`);
+  assert.ok(tm.arrowSize >= 35, `touch arrowhead is large (${tm.arrowSize})`);
+  assert.ok(tm.lineOutline > mouse.metrics.lineOutline, 'touch beam is thicker than mouse');
+  assert.ok(tm.lineCore > mouse.metrics.lineCore, 'touch core is thicker than mouse');
+  assert.ok(tm.arrowSize > mouse.metrics.arrowSize, 'touch arrow is larger than mouse');
+  assert.ok(tm.sourceRingPad > mouse.metrics.sourceRingPad);
+  assert.ok(tm.targetOuterPad > mouse.metrics.targetOuterPad);
+  assert.ok(mouse.metrics.lineOutline > 6.5, 'mouse outline beats the old 6.5 px outline');
+  assert.ok(mouse.metrics.lineCore > 3, 'mouse core beats the old 3 px core');
+  assert.ok(mouse.metrics.arrowSize > 11, 'mouse arrow beats the old 11 px arrow');
+
+  const ring = touch.targetRing;
+  assert.ok(ring, 'target reticle exists');
+  assert.ok(ring.outerRadius > ring.radius + 30, 'outer reticle ring sits well outside the world');
+  assert.ok(ring.innerRadius > ring.radius + 20, 'inner reticle ring sits outside the world');
+  assert.ok(ring.innerRadius < ring.outerRadius);
+  assert.equal(ring.ticks.length, 4, 'four crosshair ticks');
+  assert.equal(ring.pips.length, 4, 'four diagonal pips');
+  for (const tick of ring.ticks) {
+    const r0 = Math.hypot(tick.x0, tick.y0);
+    const r1 = Math.hypot(tick.x1, tick.y1);
+    assert.ok(r0 > ring.outerRadius, 'crosshair tick starts outside the ring');
+    assert.ok(r1 > r0 + 10, 'crosshair tick reaches outward');
+  }
+  for (const pip of ring.pips) {
+    assert.ok(Math.hypot(pip.x, pip.y) > ring.outerRadius, 'diagonal pip sits outside the ring');
+  }
+  for (const source of touch.sources) {
+    assert.ok(source.ringRadius > source.radius + 24, `source ${source.id} has a clear selection ring`);
+  }
+  for (const line of touch.lines) {
+    const endDistance = Math.hypot(line.tip.x - line.end.x, line.tip.y - line.end.y);
+    assert.ok(
+      Math.abs(endDistance - (ring.outerRadius + tm.targetGap)) < 1e-6,
+      'arrow tip stops beyond the target ring',
+    );
+    assert.ok(endDistance > ring.outerRadius + 10);
+    assert.equal(line.arrow.length, 4);
+    assert.ok(Math.abs(line.arrow[0].x - line.tip.x) < 1e-6);
+    assert.ok(Math.abs(line.arrow[0].y - line.tip.y) < 1e-6);
+    const tipDistance = Math.hypot(
+      line.arrow[0].x - line.end.x,
+      line.arrow[0].y - line.end.y,
+    );
+    const notchDistance = Math.hypot(
+      line.arrow[2].x - line.end.x,
+      line.arrow[2].y - line.end.y,
+    );
+    assert.ok(notchDistance > tipDistance, 'notched arrowhead points at the target');
+    const xs = line.arrow.map((point) => point.x);
+    const ys = line.arrow.map((point) => point.y);
+    const span = Math.max(
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys),
+    );
+    assert.ok(span >= line.arrowSize * 1.2, `arrowhead is broad (${span.toFixed(1)})`);
+    assert.ok(line.midArrow, 'long beam keeps a mid-line direction arrow');
+    const midTip = Math.hypot(
+      line.midArrow[0].x - line.end.x,
+      line.midArrow[0].y - line.end.y,
+    );
+    const midBack = Math.hypot(
+      line.midArrow[2].x - line.end.x,
+      line.midArrow[2].y - line.end.y,
+    );
+    assert.ok(midBack > midTip, 'mid-line arrow also points at the target');
+    assert.ok(line.startDot.core >= 7, 'start node is clearly visible');
+    assert.ok(line.startDot.glow > line.startDot.core * 2, 'start node glows');
+    const source = touch.sources.find((entry) => entry.id === line.sourceId);
+    const startDistance = Math.hypot(
+      line.start.x - source.center.x,
+      line.start.y - source.center.y,
+    );
+    assert.ok(
+      Math.abs(startDistance - (source.ringRadius + tm.startGap)) < 1e-6,
+      'beam begins just beyond the source ring',
+    );
+    assert.ok(startDistance > source.ringRadius + 10);
+  }
+});
+
+test('multi-source drag marks every sender, keeps every send count and converges on one clear target', () => {
+  const state = sceneState('battle');
+  const view = {
+    sources: [0, 2, 5],
+    pointer: { x: 900, y: 360 },
+    target: 6,
+  };
+  const plan = dragPlan({ state, view, touch: true, labelScale: 1.4 });
+  assert.ok(plan);
+  assert.deepEqual(plan.sourceIds, [0, 2, 5]);
+  assert.equal(plan.sources.length, 3);
+  assert.equal(plan.lines.length, 3);
+  assert.equal(plan.sendLabels.length, 3);
+  assert.ok(plan.targetRing);
+
+  const directions = new Set();
+  for (const sourceId of [0, 2, 5]) {
+    const source = plan.sources.find((entry) => entry.id === sourceId);
+    const line = plan.lines.find((entry) => entry.sourceId === sourceId);
+    const label = plan.sendLabels.find((entry) => entry.sourceId === sourceId);
+    assert.ok(source && line && label, `source ${sourceId} has a ring, beam and count`);
+    assert.ok(source.ringRadius > source.radius + 24);
+    assert.equal(line.sendCount, sendCountFor(state, sourceId));
+    assert.ok(line.sendCount >= 1);
+    assert.equal(line.text, String(line.sendCount));
+    assert.equal(label.text, line.text);
+    assert.equal(label.kind, 'send');
+    assert.ok(Math.abs(line.end.x - plan.targetRing.x) < 1e-6);
+    assert.ok(Math.abs(line.end.y - plan.targetRing.y) < 1e-6);
+    const dx = plan.targetRing.x - source.center.x;
+    const dy = plan.targetRing.y - source.center.y;
+    const distance = Math.hypot(dx, dy);
+    assert.ok(Math.abs(line.ux - dx / distance) < 1e-9);
+    assert.ok(Math.abs(line.uy - dy / distance) < 1e-9);
+    assert.ok(line.arrow, 'each source beam has its own arrowhead');
+    const preferredDistance = Math.hypot(
+      label.preferred.x - plan.targetRing.x,
+      label.preferred.y - plan.targetRing.y,
+    );
+    assert.ok(
+      preferredDistance > plan.targetRing.outerRadius + 20,
+      'send count prefers a spot clear of the target world',
+    );
+    directions.add(`${line.ux.toFixed(3)},${line.uy.toFixed(3)}`);
+  }
+  assert.equal(directions.size, 3, 'each converging source line has its own approach');
+  const tipDistances = plan.lines.map((line) =>
+    Math.hypot(line.tip.x - plan.targetRing.x, line.tip.y - plan.targetRing.y),
+  );
+  for (const distance of tipDistances) {
+    assert.ok(Math.abs(distance - tipDistances[0]) < 1e-6, 'all arrowheads dock outside the same ring');
+  }
+
+  const ctx = trackingContext();
+  const canvas = { width: 844, height: 390, getContext: () => ctx };
+  const marks = createMarks(canvas);
+  marks.draw({
+    state,
+    flight: null,
+    view: { ...view, labelScale: 1.4, touch: true, dragging: true },
+    camera: { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT },
+    tick: state.tick,
+    reducedMotion: false,
+  });
+  const sendFills = ctx.calls.filter(
+    (call) => call.name === 'fill' && call.fillStyle === 'rgba(3, 7, 16, 0.96)',
+  );
+  assert.equal(sendFills.length, 3, 'one send badge per source');
+  for (const fill of sendFills) {
+    assert.ok(fill.bounds, 'send badge has a readable box');
+    assert.ok(fill.bounds.minX >= 0 && fill.bounds.minY >= 0);
+    assert.ok(fill.bounds.maxX <= VIEW_WIDTH && fill.bounds.maxY <= VIEW_HEIGHT);
+    assert.equal(
+      circleHitsRect(
+        { x: plan.targetRing.x, y: plan.targetRing.y, r: plan.targetRing.outerRadius },
+        fill.bounds,
+      ),
+      false,
+      'send badge does not cover the target world or reticle',
+    );
+  }
+  for (let i = 0; i < sendFills.length; i += 1) {
+    for (let j = i + 1; j < sendFills.length; j += 1) {
+      assert.equal(
+        rectsOverlap(sendFills[i].bounds, sendFills[j].bounds),
+        false,
+        'send badges do not cover each other',
+      );
+    }
+  }
+});
+
+test('the drag, its reticle, beams and send badges draw after every other mark', () => {
+  const state = sceneState('battle');
+  const canvas = fakeCanvas(844, 390);
+  const marks = createMarks(canvas);
+  marks.draw({
+    state,
+    flight: null,
+    view: {
+      labelScale: 1.4,
+      touch: true,
+      dragging: true,
+      sources: [0, 2, 5],
+      pointer: { x: 900, y: 360 },
+      target: 6,
+    },
+    camera: { x: 0, y: 0, width: VIEW_WIDTH, height: VIEW_HEIGHT },
+    tick: state.tick,
+    reducedMotion: false,
+  });
+  const calls = canvas.ctx.calls;
+  const lastHud = calls.map((call) => call.name).lastIndexOf('fillRect');
+  const badgeFills = calls
+    .map((call, index) => ({ call, index }))
+    .filter(({ call }) => call.name === 'fill' && call.fillStyle === BADGE_FILL);
+  const lastBadge = badgeFills.length ? badgeFills[badgeFills.length - 1].index : -1;
+  assert.ok(lastHud >= 0);
+  assert.ok(lastBadge > lastHud, 'flying fleet badges sit over the HUD');
+
+  const afterBadges = calls
+    .map((call, index) => ({ call, index }))
+    .filter(({ index }) => index > lastBadge && index > lastHud);
+  assert.ok(
+    afterBadges.some(
+      ({ call }) =>
+        call.name === 'stroke' &&
+        call.strokeStyle === TARGET_HIGHLIGHT &&
+        call.lineWidth >= 8.5,
+    ),
+    'bold white-gold beam core draws over all other marks',
+  );
+  assert.ok(
+    afterBadges.some(
+      ({ call }) =>
+        call.name === 'stroke' && call.strokeStyle === OUTLINE && call.lineWidth >= 14,
+    ),
+    'thick dark drag outline draws over all other marks',
+  );
+  assert.ok(
+    afterBadges.some(({ call }) => call.name === 'fill' && call.fillStyle === TARGET_HIGHLIGHT),
+    'arrowheads draw over all other marks',
+  );
+  const sendFills = calls
+    .map((call, index) => ({ call, index }))
+    .filter(
+      ({ call }) => call.name === 'fill' && call.fillStyle === 'rgba(3, 7, 16, 0.96)',
+    );
+  assert.equal(sendFills.length, 3);
+  const lastTargetStroke = calls
+    .map((call, index) => ({ call, index }))
+    .filter(({ call }) => call.name === 'stroke' && call.strokeStyle === TARGET_HIGHLIGHT)
+    .pop().index;
+  assert.ok(sendFills[0].index > lastTargetStroke, 'send badges draw over the target reticle');
+  assert.ok(sendFills[0].index > lastHud && sendFills[0].index > lastBadge);
+  assert.ok(
+    calls
+      .slice(sendFills[0].index + 1)
+      .every((call) => call.fillStyle !== BADGE_FILL && call.fillStyle !== TARGET_HIGHLIGHT),
+    'no planet, fleet, beam or reticle fill draws after the send badges',
+  );
 });
 
 test('attacks include landed and inbound hostile fleets, and flying fleets read distinctly', () => {
