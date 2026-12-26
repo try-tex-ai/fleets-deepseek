@@ -18,6 +18,20 @@ export const SIDE_COLORS_LIGHT = ['#bae6fd', '#fde68a'];
 export const SIDE_COLORS_DARK = ['#075985', '#7c2d12'];
 export const SIDE_SHAPES = ['circle', 'hexagon'];
 
+// Linear-ish RGB triples for the WebGL sky, worlds, hulls and additive light.
+// Kept here so every part of the picture agrees which side is which.
+export const SIDE_RGB = [
+  [0.22, 0.741, 0.973],
+  [0.961, 0.62, 0.043],
+];
+export const SIDE_RGB_LIGHT = [
+  [0.729, 0.902, 0.992],
+  [0.992, 0.902, 0.541],
+];
+export const NEUTRAL_RGB = [0.655, 0.706, 0.784];
+export const SUN_RGB = [1.0, 0.72, 0.42];
+export const SUN_DIR = [-0.58, -0.64];
+
 export const PLANET_DRAW_SCALE = 1.7;
 
 export const NEUTRAL = '#a7b4c8';
