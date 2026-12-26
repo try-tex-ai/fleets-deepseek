@@ -26,8 +26,10 @@
  * badges and the score keep a constant screen size anchored to the camera so
  * close-ups stay sharp, aligned and unclipped. Badge placement is pure and
  * deterministic (layoutMarks): every badge avoids every other badge, the HUD,
- * other worlds' orbits and the canvas edge, at labelScale 1 through 2.5. The
- * drag is drawn after everything else, so it always wins.
+ * every world, other worlds' orbits at normal phone scales, and the canvas
+ * edge, from labelScale 1 through 2.5. A displaced count badge is tied back to
+ * its world by a quiet owner-coloured thread. The drag is drawn after
+ * everything else, so it always wins.
  */
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
@@ -781,7 +783,6 @@ function computeLayout({
   const scale = sanitizeLabelScale(
     labelScale === null || labelScale === undefined ? safeView.labelScale : labelScale,
   );
-  const badgeScale = scale;
   const cam = sanitizeCamera(camera);
   const zoomX = VIEW_WIDTH / cam.width;
   const zoomY = VIEW_HEIGHT / cam.height;
@@ -893,7 +894,7 @@ function computeLayout({
     }
   }
 
-  const relaxOrbits = badgeScale > 2.01;
+  const relaxOrbits = scale > 2.01;
   for (const info of viewPlanets.list) {
     if (relaxOrbits) {
       const half = info.radius + 1;
@@ -928,13 +929,13 @@ function computeLayout({
 
   // Planet own counts first, then attacker counts, then flying fleets.
   for (const info of viewPlanets.list) {
-    if (!anchorAllowed(info.center, 8 * badgeScale)) continue;
+    if (!anchorAllowed(info.center, 8 * scale)) continue;
     const planet = info.planet;
     const text = countText(planet.ships);
-    const metrics = badgeMetrics(text, PLANET_BADGE, badgeScale, 'planet');
+    const metrics = badgeMetrics(text, PLANET_BADGE, scale, 'planet');
     const baseAngle = Math.PI / 2;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseClear = info.clearRadius + 4 * badgeScale;
+    const baseClear = info.clearRadius + 4 * scale;
     const baseDistance = baseClear + support;
     labels.push({
       target: 'planet',
@@ -945,7 +946,7 @@ function computeLayout({
       accent: ownerColor(info.owner),
       text,
       ...metrics,
-      labelScale: badgeScale,
+      labelScale: scale,
       anchor: info.center,
       preferred: {
         x: info.center.x + Math.cos(baseAngle) * baseDistance,
@@ -960,14 +961,14 @@ function computeLayout({
   }
 
   for (const info of viewPlanets.list) {
-    if (!anchorAllowed(info.center, 8 * badgeScale)) continue;
+    if (!anchorAllowed(info.center, 8 * scale)) continue;
     const list = attackers.get(info.id) || [];
     for (const group of list) {
       const text = countText(group.count);
-      const metrics = badgeMetrics(text, ATTACK_BADGE, badgeScale, 'attack');
+      const metrics = badgeMetrics(text, ATTACK_BADGE, scale, 'attack');
       const baseAngle = -Math.PI / 2;
       const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-      const baseClear = info.clearRadius + 4 * badgeScale + metrics.pip;
+      const baseClear = info.clearRadius + 4 * scale + metrics.pip;
       const baseDistance = baseClear + support;
       labels.push({
         target: 'attack',
@@ -981,7 +982,7 @@ function computeLayout({
         inbound: group.inbound,
         landed: group.landed,
         ...metrics,
-        labelScale: badgeScale,
+        labelScale: scale,
         anchor: info.center,
         preferred: {
           x: info.center.x + Math.cos(baseAngle) * baseDistance,
@@ -1017,7 +1018,7 @@ function computeLayout({
           y: (mapAnchor.y - cam.y) * zoomY,
         }
       : mapAnchor;
-    if (!anchorAllowed(anchor, 18 * badgeScale)) continue;
+    if (!anchorAllowed(anchor, 18 * scale)) continue;
     const clusterRadius = cluster
       ? cluster.radius + cluster.shipPad
       : 12 * zoom;
@@ -1031,7 +1032,7 @@ function computeLayout({
     const metrics = badgeMetrics(
       text,
       FLEET_BADGE,
-      badgeScale,
+      scale,
       hostile ? 'hostile-fleet' : 'fleet',
     );
     const heading = Number.isFinite(fleet.angle)
@@ -1041,7 +1042,7 @@ function computeLayout({
         : 0;
     const baseAngle = heading + Math.PI;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseClear = clearRadius + 4 * badgeScale + metrics.pip;
+    const baseClear = clearRadius + 4 * scale + metrics.pip;
     const baseDistance = baseClear + support;
     labels.push({
       target: 'fleet',
@@ -1053,7 +1054,7 @@ function computeLayout({
       text,
       hostile,
       ...metrics,
-      labelScale: badgeScale,
+      labelScale: scale,
       anchor,
       preferred: {
         x: anchor.x + Math.cos(baseAngle) * baseDistance,
