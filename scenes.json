@@ -64,8 +64,8 @@
   {
     "name": "shield",
     "seed": 1,
-    "ticks": 4510,
-    "about": "Your planet 6 is under attack while a raised shield holds it.",
+    "ticks": 2490,
+    "about": "Fifteen rival ships attack planet 2 while a raised shield protects its orbiting defenders.",
     "motion": { "every": 12, "frames": 12 }
   }
 ]

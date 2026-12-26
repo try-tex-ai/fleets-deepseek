@@ -42,7 +42,7 @@ const MAX_FRAME_SECONDS = MAX_STEPS_PER_FRAME / TICK_RATE;
 const MAX_LABEL_SCALE = 1.4;
 const END_HOLD_TICKS = 4 * TICK_RATE;
 export const SCENE_SHIELDS = {
-  shield: { planet: 6, raiseAtTick: 4390 },
+  shield: { planet: 2, raiseAtTick: 2370 },
 };
 const PREVENTED_GESTURES = [
   'touchmove',

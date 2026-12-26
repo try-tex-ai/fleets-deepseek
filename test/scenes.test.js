@@ -126,6 +126,10 @@ function checkShield(scene, { state, winnerBefore }) {
     `the shield should have about 12 to 13 seconds left, saw ${remainingSeconds.toFixed(2)}`,
   );
 
+  const orbitingDefenders = () =>
+    state.fleets
+      .filter((fleet) => fleet.count > 0 && fleet.owner === 0 && fleet.planet === planet.id)
+      .reduce((total, fleet) => total + fleet.count, 0);
   const attackers = state.fleets.filter(
     (fleet) =>
       fleet.count > 0 &&
@@ -136,6 +140,29 @@ function checkShield(scene, { state, winnerBefore }) {
     attackers.length > 0 || planet.defense < planet.maxDefense,
     'the shielded planet must be under attack at the scene tick',
   );
+  assert.ok(
+    orbitingDefenders() > 0,
+    'the shielded planet must have orbiting defenders for the shield to protect',
+  );
+
+  const motion = scene.motion;
+  if (motion && motion.every > 0 && motion.frames > 1) {
+    for (let frame = 1; frame < motion.frames; frame += 1) {
+      for (let tick = 0; tick < motion.every; tick += 1) {
+        step(state, autoOrders(state));
+      }
+      const current = state.planets.find((candidate) => candidate.id === scripted.planet);
+      assert.equal(current.owner, 0, `planet ${current.id} must stay yours at motion moment ${frame + 1}`);
+      assert.ok(
+        current.shieldTicks > 0,
+        `the shield must stay up at motion moment ${frame + 1}`,
+      );
+      assert.ok(
+        orbitingDefenders() > 0,
+        `the shielded planet must keep orbiting ships at motion moment ${frame + 1}`,
+      );
+    }
+  }
 }
 
 test('scenes.json follows the scene contract', () => {
