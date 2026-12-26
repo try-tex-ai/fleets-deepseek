@@ -24,17 +24,22 @@
  * hexagon for side 1, dashed grey for neutral), so ownership survives without
  * colour. Rings and arcs belong to the map and transform through the camera;
  * badges and the score keep a constant screen size anchored to the camera so
- * close-ups stay sharp, aligned and unclipped. Badge placement is pure and
- * deterministic (layoutMarks): every badge avoids every other badge, the HUD,
- * every world, other worlds' orbits at normal phone scales, and the canvas
- * edge. The live picture caps labelScale at 1.4 (page.js caps it too); the
- * direct layoutMarks API still accepts up to 2.5 for renderer tests, like
- * render.js. A displaced count badge is tied back to its world by a quiet
- * owner-coloured thread. createMarks keeps a per-badge
- * placement memory, so a flying fleet's badge is anchored to the rules
- * fleet's own position, keeps to one side of its heading, and eases by a
- * bounded step per tick instead of hopping when badges, worlds or the HUD
- * cross it. The drag is drawn after everything else, so it always wins.
+ * close-ups stay sharp, aligned and unclipped.
+ *
+ * Planet counts and attack badges are placed purely and deterministically
+ * (layoutMarks): they avoid each other, the HUD, the worlds, other worlds'
+ * orbits at normal phone scales, and the canvas edge, and they never move
+ * aside for a flying fleet. The live picture caps labelScale at 1.4 (page.js
+ * caps it too); the direct layoutMarks API still accepts up to 2.5 for
+ * renderer tests, like render.js. A displaced count badge is tied back to its
+ * world by a quiet owner-coloured thread.
+ *
+ * A flying fleet's number is different: it keeps one fixed offset from the
+ * rules fleet's own position through the whole flight, easing none, dodging
+ * nothing, and passes straight over worlds, planet badges, other fleet
+ * numbers and the HUD. When the fleet lands, its flying number disappears and
+ * the planet/attack badge takes over. The drag is drawn after everything
+ * else, so it always wins.
  */
 
 import { ORBIT_RINGS, ringRadius } from './flight.js';
@@ -105,6 +110,10 @@ const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
 const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
+// A flying fleet's badge centre sits this far above the rules fleet's own
+// position, in logical pixels at labelScale 1. It is the same vector for the
+// whole flight: no obstacle search, no side picking, no clamp, no easing.
+const FLEET_BADGE_OFFSET = { x: 0, y: -26 };
 
 const TAG_POINT = 0.3;
 const MARKER_RADIUS = 0.27;
@@ -1563,34 +1572,8 @@ function computeLayout({
       if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
     }
   }
-  if (!relaxOrbits) {
-    for (const fleet of state.fleets || []) {
-      if (
-        !fleet ||
-        !(fleet.count > 0) ||
-        (fleet.planet !== null && fleet.planet !== undefined) ||
-        fleet.target === null ||
-        fleet.target === undefined
-      ) {
-        continue;
-      }
-      const mapAnchor = worldToCanvas(state, fleet.x, fleet.y);
-      const x = screenSpace ? (mapAnchor.x - cam.x) * zoomX : mapAnchor.x;
-      const y = screenSpace ? (mapAnchor.y - cam.y) * zoomY : mapAnchor.y;
-      const clear = screenSpace ? FLEET_CLEAR_RADIUS * zoom : FLEET_CLEAR_RADIUS;
-      const circle = {
-        kind: 'circle',
-        x,
-        y,
-        r: clear + 4,
-        fleetId: fleet.id,
-        fleetAnchor: true,
-      };
-      if (circleIntersectsRect(circle, bounds)) obstacles.push(circle);
-    }
-  }
-
-  // Planet own counts first, then attacker counts, then flying fleets.
+  // Planet own counts first, then attacker counts. Flying fleets are not
+  // obstacles for these static badges and never enter the placement pass.
   for (const info of viewPlanets.list) {
     if (!anchorAllowed(info.center, 8 * scale)) continue;
     const planet = info.planet;
@@ -1661,6 +1644,7 @@ function computeLayout({
     }
   }
 
+  const fleetLabels = [];
   for (const fleet of state.fleets || []) {
     if (
       !fleet ||
@@ -1679,9 +1663,6 @@ function computeLayout({
         }
       : mapAnchor;
     if (!anchorAllowed(anchor, 18 * scale)) continue;
-    const clearRadius = screenSpace
-      ? FLEET_CLEAR_RADIUS * zoom
-      : FLEET_CLEAR_RADIUS;
     const text = countText(fleet.count);
     const targetPlanet = (state.planets || []).find((p) => p.id === fleet.target);
     const targetView = targetPlanet ? viewPlanets.byId.get(targetPlanet.id) : null;
@@ -1699,27 +1680,7 @@ function computeLayout({
       : targetPlanet
         ? Math.atan2(targetPlanet.y - fleet.y, targetPlanet.x - fleet.x)
         : 0;
-    const sidePreference = fleet.id % 2 === 0 ? 1 : -1;
-    const sideParams = {};
-    for (const side of [1, -1]) {
-      const angle = heading + Math.PI - side * FLEET_SIDE_TILT;
-      const support = supportAtAngle(metrics.width / 2, metrics.height / 2, angle);
-      const baseClear = clearRadius + 4 * scale + metrics.pip;
-      const baseDistance = baseClear + support;
-      sideParams[side] = {
-        baseAngle: angle,
-        baseDistance,
-        baseClear,
-        offsetX: Math.cos(angle) * baseDistance,
-        offsetY: Math.sin(angle) * baseDistance,
-        preferred: {
-          x: anchor.x + Math.cos(angle) * baseDistance,
-          y: anchor.y + Math.sin(angle) * baseDistance,
-        },
-      };
-    }
-    const base = sideParams[sidePreference];
-    labels.push({
+    fleetLabels.push({
       target: 'fleet',
       kind: hostile ? 'hostile-fleet' : 'fleet',
       fleetId: fleet.id,
@@ -1732,32 +1693,40 @@ function computeLayout({
       labelScale: scale,
       anchor,
       heading,
-      headingCos: Math.cos(heading),
-      headingSin: Math.sin(heading),
-      sidePreference,
-      sideParams,
-      preferred: base.preferred,
-      baseAngle: base.baseAngle,
-      baseDistance: base.baseDistance,
-      baseClear: base.baseClear,
-      clearRadius,
+      preferred: {
+        x: anchor.x + FLEET_BADGE_OFFSET.x * scale,
+        y: anchor.y + FLEET_BADGE_OFFSET.y * scale,
+      },
       pointerTarget: targetView ? targetView.center : null,
       ownFleetId: fleet.id,
     });
   }
 
   labels.sort((a, b) => {
-    const order = { planet: 0, attack: 1, fleet: 2 };
+    const order = { planet: 0, attack: 1 };
     if (order[a.target] !== order[b.target]) return order[a.target] - order[b.target];
-    if (a.target === 'planet' || a.target === 'attack') {
-      return a.planetId - b.planetId || (a.owner ?? -1) - (b.owner ?? -1);
-    }
-    return a.fleetId - b.fleetId;
+    return a.planetId - b.planetId || (a.owner ?? -1) - (b.owner ?? -1);
   });
 
   const placed = memory
     ? placeLabelsWithMemory(labels, obstacles, bounds, memory, dt, tick)
     : placeLabels(labels, obstacles, bounds);
+  const fleetOffset = {
+    x: FLEET_BADGE_OFFSET.x * scale,
+    y: FLEET_BADGE_OFFSET.y * scale,
+  };
+  fleetLabels.sort((a, b) => a.fleetId - b.fleetId);
+  const fleetPlacements = fleetLabels.map((label) => {
+    const x = label.anchor.x + fleetOffset.x;
+    const y = label.anchor.y + fleetOffset.y;
+    return {
+      ...label,
+      x,
+      y,
+      rect: rectFromCenter(x, y, label.width, label.height),
+      displaced: false,
+    };
+  });
   const planetsOut = new Map();
   const attacksOut = new Map();
   const fleetsOut = new Map();
@@ -1765,7 +1734,10 @@ function computeLayout({
     if (item.target === 'planet') planetsOut.set(item.planetId, item);
     else if (item.target === 'attack') {
       attacksOut.set(`${item.planetId}:${item.owner}`, item);
-    } else fleetsOut.set(item.fleetId, item);
+    }
+  }
+  for (const item of fleetPlacements) {
+    fleetsOut.set(item.fleetId, item);
   }
   return {
     scale,
@@ -1774,6 +1746,7 @@ function computeLayout({
     attackers,
     clusters,
     placements: placed,
+    fleetPlacements,
     planetsById: planetsOut,
     attacksByKey: attacksOut,
     fleetsById: fleetsOut,
@@ -2817,6 +2790,10 @@ export function createMarks(canvas) {
     for (const badge of layout.placements) drawBadge(ctx, badge);
 
     if (!hideHud) drawHud(ctx, state, layout);
+
+    // Flying fleet numbers keep one fixed offset from their fleet and pass
+    // straight over worlds, planet counts, other fleets and the HUD.
+    for (const badge of layout.fleetPlacements || []) drawBadge(ctx, badge);
 
     // The drag wins over everything.
     drawDrag(

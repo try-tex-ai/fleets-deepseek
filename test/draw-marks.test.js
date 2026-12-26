@@ -14,7 +14,6 @@ import {
   layoutMarks,
   sendCountFor,
   createMarks,
-  EASE_PER_TICK,
 } from '../game/draw/marks.js';
 import {
   SIDE_NAMES,
@@ -24,7 +23,12 @@ import {
   SOURCE_HIGHLIGHT,
   TARGET_HIGHLIGHT,
 } from '../game/theme.js';
-import { VIEW_WIDTH, VIEW_HEIGHT, worldToCanvas } from '../game/render.js';
+import {
+  VIEW_WIDTH,
+  VIEW_HEIGHT,
+  worldToCanvas,
+  canvasToWorld,
+} from '../game/render.js';
 
 const SCENES = new Map(
   JSON.parse(readFileSync(new URL('../scenes.json', import.meta.url), 'utf8')).map(
@@ -314,7 +318,7 @@ test('planetVisuals reports ownership and draw footprint', () => {
   }
 });
 
-test('layoutMarks keeps every badge on canvas, apart from each other, the HUD and other worlds', () => {
+test('layoutMarks keeps every planet and attack badge on canvas, apart from each other, the HUD and other worlds', () => {
   const states = [
     sceneState('opening'),
     sceneState('battle'),
@@ -326,8 +330,16 @@ test('layoutMarks keeps every badge on canvas, apart from each other, the HUD an
     for (const state of states) {
       const layout = layoutMarks({ state, labelScale: scale });
       const placements = layout.placements;
+      assert.ok(Array.isArray(layout.fleetPlacements));
       assert.ok(placements.length >= state.planets.length);
       assert.equal(layout.planetsById.size, state.planets.length);
+      for (const placement of placements) {
+        assert.notEqual(
+          placement.target,
+          'fleet',
+          'flying fleet numbers are pass-through and stay out of the static placement pass',
+        );
+      }
       const hud = hudLayout(state, scale);
 
       for (let i = 0; i < placements.length; i += 1) {
@@ -412,6 +424,10 @@ test('layoutMarks is deterministic and clamps the label scale', () => {
   assert.deepEqual(
     second.placements.map((p) => [p.target, p.planetId, p.fleetId, p.x, p.y, p.text]),
     first.placements.map((p) => [p.target, p.planetId, p.fleetId, p.x, p.y, p.text]),
+  );
+  assert.deepEqual(
+    [...second.fleetsById].map(([id, badge]) => [id, badge.x, badge.y, badge.text]),
+    [...first.fleetsById].map(([id, badge]) => [id, badge.x, badge.y, badge.text]),
   );
   assert.equal(layoutMarks({ state, labelScale: 0.2 }).scale, 1);
   assert.equal(layoutMarks({ state, labelScale: 9 }).scale, 2.5);
@@ -540,6 +556,79 @@ test('a fleet badge follows the rules fleet, not the drifting body cluster', () 
   const emptyBadge = empty.fleetsById.get(104);
   assert.ok(Math.abs(emptyBadge.anchor.x - expected.x) < 1e-6);
   assert.ok(Math.abs(emptyBadge.anchor.y - expected.y) < 1e-6);
+});
+
+test('a flying fleet passes straight over a planet badge without moving it', () => {
+  const base = {
+    board: { width: 1000, height: 600 },
+    planets: [
+      { id: 0, x: 500, y: 300, radius: 24, owner: 0, ships: 13, defense: 40, maxDefense: 40 },
+    ],
+    fleets: [],
+  };
+  const baseline = layoutMarks({ state: base, labelScale: 1 });
+  const planetBadge = baseline.planetsById.get(0);
+  assert.ok(planetBadge, 'the planet keeps a count badge');
+
+  // Probe the fixed offset once, then slide a friendly fleet so its badge
+  // centre passes straight through the planet badge's centre.
+  const probe = {
+    ...base,
+    fleets: [
+      { id: 1, owner: 0, count: 12, planet: null, target: 0, x: 200, y: 300, angle: 0 },
+    ],
+  };
+  const probeLayout = layoutMarks({ state: probe, labelScale: 1 });
+  const probeBadge = probeLayout.fleetsById.get(1);
+  assert.ok(probeBadge, 'the flying fleet has a number');
+  const offsetX = probeBadge.x - probeBadge.anchor.x;
+  const offsetY = probeBadge.y - probeBadge.anchor.y;
+
+  let crossed = false;
+  for (const dx of [-48, -32, -16, 0, 16, 32, 48]) {
+    const point = canvasToWorld(
+      base,
+      planetBadge.x - offsetX + dx,
+      planetBadge.y - offsetY,
+    );
+    const state = {
+      ...base,
+      fleets: [
+        {
+          id: 1,
+          owner: 0,
+          count: 12,
+          planet: null,
+          target: 0,
+          x: point.x,
+          y: point.y,
+          angle: 0,
+        },
+      ],
+    };
+    const layout = layoutMarks({ state, labelScale: 1 });
+    const stillPlanet = layout.planetsById.get(0);
+    assert.equal(stillPlanet.x, planetBadge.x, 'a passing fleet never moves a planet count');
+    assert.equal(stillPlanet.y, planetBadge.y, 'a passing fleet never moves a planet count');
+    assert.deepEqual(
+      stillPlanet.rect,
+      planetBadge.rect,
+      'a passing fleet never changes the planet badge rect',
+    );
+    assert.equal(layout.attacksByKey.size, 0, 'a friendly fleet adds no attack badge');
+    const flying = layout.fleetsById.get(1);
+    assert.ok(flying, 'the flying fleet keeps its number');
+    assert.ok(Math.abs(flying.x - (flying.anchor.x + offsetX)) < 1e-6);
+    assert.ok(Math.abs(flying.y - (flying.anchor.y + offsetY)) < 1e-6);
+    if (dx === 0) {
+      assert.ok(
+        rectsOverlap(flying.rect, stillPlanet.rect),
+        'the flying number passes straight over the planet number',
+      );
+      crossed = true;
+    }
+  }
+  assert.ok(crossed, 'the fleet crossed the planet badge');
 });
 
 test('close-up cameras keep only marks anchored inside the view', () => {
@@ -692,6 +781,13 @@ test('createMarks handles a close-up camera, hidden HUD and scale cap without er
 function assertBadgesClear(layout, state, labelScale, { hud = true } = {}) {
   const placements = layout.placements;
   const hudRects = hud ? hudLayout(state, labelScale).rects : [];
+  for (const placement of placements) {
+    assert.notEqual(
+      placement.target,
+      'fleet',
+      'flying fleet numbers are pass-through and never enter the static placement pass',
+    );
+  }
   for (let i = 0; i < placements.length; i += 1) {
     const rect = placements[i].rect;
     assert.ok(rect.minX >= 0 && rect.minY >= 0, 'badge stays on canvas');
@@ -705,12 +801,14 @@ function assertBadgesClear(layout, state, labelScale, { hud = true } = {}) {
   }
 }
 
-function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnchor }) {
-  const effectiveScale = Number.isFinite(layout.scale) ? layout.scale : labelScale;
+function checkFleetBadgeTick({ state, layout, previous, expectedAnchor }) {
+  assert.ok(Array.isArray(layout.fleetPlacements), 'fleet badges are exposed as pass-through placements');
+  assert.equal(layout.fleetPlacements.length, layout.fleetsById.size);
   const seen = new Set();
   for (const [id, badge] of layout.fleetsById) {
     const fleet = state.fleets.find((item) => item.id === id);
     assert.ok(fleet, `fleet ${id} exists`);
+    assert.equal(badge.fleetId, id, 'badge stays attached to its own fleet id');
     assert.equal(fleet.planet, null, 'fleet badge belongs to a flying fleet');
     assert.notEqual(fleet.target, null, 'fleet badge belongs to a flying fleet');
     assert.equal(
@@ -723,46 +821,63 @@ function checkFleetBadgeTick({ state, layout, labelScale, previous, expectedAnch
       Math.hypot(badge.anchor.x - anchor.x, badge.anchor.y - anchor.y) < 1e-4,
       `fleet ${id} badge is anchored to its rules fleet`,
     );
-    const heading = Number.isFinite(fleet.angle)
-      ? fleet.angle
-      : fleet.target !== null
-        ? Math.atan2(
-            state.planets[fleet.target].y - fleet.y,
-            state.planets[fleet.target].x - fleet.x,
-          )
-        : 0;
-    const dx = badge.x - badge.anchor.x;
-    const dy = badge.y - badge.anchor.y;
-    const side = Math.sign(Math.cos(heading) * dy - Math.sin(heading) * dx);
-    assert.notEqual(side, 0, 'badge stays off its fleet heading line');
+    const offsetX = badge.x - badge.anchor.x;
+    const offsetY = badge.y - badge.anchor.y;
+    assert.ok(
+      Math.hypot(offsetX, offsetY) > 1,
+      `fleet ${id} badge keeps a real offset from its fleet`,
+    );
+    assert.ok(
+      Math.abs((badge.rect.minX + badge.rect.maxX) / 2 - badge.x) < 1e-6 &&
+        Math.abs((badge.rect.minY + badge.rect.maxY) / 2 - badge.y) < 1e-6,
+      `fleet ${id} badge centre is the centre of its rect`,
+    );
+    assert.equal(
+      badge.displaced,
+      false,
+      `fleet ${id} badge never uses a displacement connector`,
+    );
     const prior = previous.get(id);
     if (prior) {
-      const badgeMove = Math.hypot(badge.x - prior.x, badge.y - prior.y);
-      const anchorMove = Math.hypot(
-        badge.anchor.x - prior.anchorX,
-        badge.anchor.y - prior.anchorY,
-      );
       assert.ok(
-        badgeMove <= anchorMove + EASE_PER_TICK * effectiveScale + 1e-4,
-        `fleet ${id} badge moved ${badgeMove.toFixed(2)} while its fleet moved ${anchorMove.toFixed(2)}`,
+        Math.abs(offsetX - prior.offsetX) < 1e-6 &&
+          Math.abs(offsetY - prior.offsetY) < 1e-6,
+        `fleet ${id} badge offset changed from (${prior.offsetX.toFixed(3)}, ${prior.offsetY.toFixed(3)}) to (${offsetX.toFixed(3)}, ${offsetY.toFixed(3)})`,
       );
-      assert.equal(side, prior.side, `fleet ${id} badge flipped side in one step`);
+      const badgeMoveX = badge.x - prior.x;
+      const badgeMoveY = badge.y - prior.y;
+      const anchorMoveX = badge.anchor.x - prior.anchorX;
+      const anchorMoveY = badge.anchor.y - prior.anchorY;
+      assert.ok(
+        Math.abs(badgeMoveX - anchorMoveX) < 1e-4 &&
+          Math.abs(badgeMoveY - anchorMoveY) < 1e-4,
+        `fleet ${id} badge moved (${badgeMoveX.toFixed(3)}, ${badgeMoveY.toFixed(3)}) while its fleet moved (${anchorMoveX.toFixed(3)}, ${anchorMoveY.toFixed(3)})`,
+      );
     }
     previous.set(id, {
       x: badge.x,
       y: badge.y,
       anchorX: badge.anchor.x,
       anchorY: badge.anchor.y,
-      side,
+      offsetX,
+      offsetY,
     });
     seen.add(id);
   }
   for (const id of [...previous.keys()]) {
-    if (!seen.has(id)) previous.delete(id);
+    if (seen.has(id)) continue;
+    const fleet = state.fleets.find((item) => item.id === id);
+    const stillFlying =
+      fleet &&
+      fleet.planet === null &&
+      fleet.target !== null &&
+      fleet.target !== undefined &&
+      fleet.count > 0;
+    if (!stillFlying) previous.delete(id);
   }
 }
 
-test('fleet numbers glide through a whole match without jumping or flipping sides', () => {
+test('flying fleet numbers keep one fixed offset through a whole match', () => {
   const state = createMatch({ seed: 1 });
   const flight = createFlight(state);
   const runs = [1, PHONE_RENDER_SCALE].map((labelScale) => ({
@@ -787,7 +902,6 @@ test('fleet numbers glide through a whole match without jumping or flipping side
       checkFleetBadgeTick({
         state,
         layout,
-        labelScale: run.labelScale,
         previous: run.previous,
         expectedAnchor: (fleet) => worldToCanvas(state, fleet.x, fleet.y),
       });
@@ -800,7 +914,7 @@ test('fleet numbers glide through a whole match without jumping or flipping side
   }
 });
 
-test('fleet numbers stay glued in launch, arrival, battle, crowd and close-fight', () => {
+test('flying fleet numbers keep one fixed offset in launch, arrival, battle, crowd and close-fight', () => {
   for (const name of ['launch', 'arrival', 'battle', 'crowd', 'close-fight']) {
     const scene = SCENES.get(name);
     assert.ok(scene, `scene ${name} exists`);
@@ -863,7 +977,6 @@ test('fleet numbers stay glued in launch, arrival, battle, crowd and close-fight
         checkFleetBadgeTick({
           state,
           layout,
-          labelScale: run.labelScale,
           previous: run.previous,
           expectedAnchor,
         });
