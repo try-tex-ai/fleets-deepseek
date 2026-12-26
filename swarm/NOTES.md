@@ -171,3 +171,122 @@ game looks. `BRIEF.md` round 2 (eight ship kinds) has not started.
   top-level plus 3 scene subtests), no failures.
 - On PRs #11, #12 and #13 both checks passed and the three scene pictures
   were identical to main (GitHub pictures at 1280x720).
+
+# Round 3 notes: worth stopping to watch
+
+Round 3 replaced round 1's plain board with the look on `look/look-deepseek`,
+driven by the real match: lasting ship bodies, a WebGL2 renderer (sky, worlds,
+designed hulls, wakes, shots, deaths, planet falls, stroke-font marks and
+drag), with `game/render.js` kept as the simple fallback. The match rules,
+rival, balance and who wins did not change.
+
+## What was built
+
+- `game/draw/flight.js` (PR #16, `round-3/flight`, merged `3b215fb`): a layer
+  between the rules and drawing that gives every ship a lasting body
+  (number, place, heading, speed, bank, state), deterministic from the seed
+  and the ship's number. Bodies build from the surface, orbit in 2-3 tilted
+  lanes, peel off into a flock, curve into the destination ring, make short
+  fighting runs and die as wrecks. Counts match the rules exactly up to 400
+  living bodies (weighted past that), the rules are never mutated, and flight
+  keeps stepping after a win so the last planet can fall. The simple renderer
+  draws the bodies; `window.fleets.look(x, y, width)` gives sharp close-ups;
+  drawing without bodies is byte-identical to round 1.
+- `game/draw/index.js`, `worlds.js`, `ships.js`, `marks.js` (PR #17,
+  `round-3/renderer`, merged `0961eb4`): the WebGL2 look brought over from
+  `look/look-deepseek` — full-screen procedural sky and marbled worlds,
+  instanced designed hulls and additive effects, a separate 2D marks canvas
+  with the stroke font — wired to the real match. Strict WebGL2 detection
+  and fallback to `render.js` + flight on missing WebGL, shader failure,
+  context loss or `?look=simple`. Resolution tiers 1600x900 -> 1280x720 ->
+  960x540 (live play only), `?dots=full`, marks at screen dots, warm-up
+  before ready/start, reduced motion, camera and `window.fleets.look`.
+  The look's ladder trails were fixed by resetting hull counts every frame.
+  4-7 WebGL draw calls per frame.
+- `game/draw/ships.js` (PR #18, `round-3/ships`, merged `a6beb19`): a bigger,
+  lit redesign of both hulls (side 0 blue single swept-wing hull, side 1
+  amber twin hulls with a gap; 20-26 picture px long, plating, canopy,
+  engines), soft tapered see-through wakes, moving bolts with impact
+  flashes, and deaths with a white-hot point, side-coloured burst, tumbling
+  shards and smoke; the phone close-fight ring clump is cleared.
+- `game/draw/worlds.js` (PR #19, `round-3/worlds`, merged `ebf9532`): nine
+  surface-distinct worlds (banded gas, ocean/cloud, cracked ice, dry canyon,
+  lava crust, ringed, moss/sea, storm, cratered ash) under one upper-left
+  sun; owner night lights, rim and halo; attack scorches and air flares;
+  ~3 s planet falls (last planet 4 s, larger with a camera lean-in) with
+  lights-out, a held dark breath, a ring across the face, a shock wave and
+  the new owner's lights coming on town by town; deep layered drifting sky;
+  camera intro/lean-in, touch-cancel, reduced motion and `look`.
+- `game/draw/marks.js` (PR #20, `round-3/marks`, merged `e5065ba`): counts
+  on small dark stroke-font badges at a planet's edge, owner colour and
+  shape, attacks/defense, a You/Rival stroke-font score and the drag.
+  Flying fleet numbers hold one fixed offset from the rules fleet, pass
+  straight over everything and vanish on landing; planet/attack/HUD badges
+  are placed once and never move aside for a fleet.
+- `game/draw/marks.js` drag (PR #23, `round-3/drag-line`, merged `bafbca0`):
+  bold white-gold outlined/haloed beams, glowing start nodes, large notched
+  arrowheads plus mid-line arrows, a target double reticle with crosshair,
+  source rings and per-source send counts, drawn last.
+- Tests: 130 passing (`npm test` on a fresh clone of `main` at `bafbca0`),
+  including WebGL/fallback engine tests, hull reset, marks layout/phone
+  scale/fixed-offset glide and collision-free drag tests.
+
+## Decisions and why
+
+- **The renderer merged with two art-director findings still in step-3
+  files.** `art-director` scored the renderer's own bring-over work 4/5
+  (Stop and look, Weight, One place, Ships) but sent PR #17 back for badge
+  jumps in `marks.js` and ring-heavy close-fight deaths in `ships.js`.
+  Those two files were already owned by the step-3 tasks, which ran in
+  parallel from `round-3/renderer` on one file each; the findings went to
+  PR #18 and PR #20, which cleared them before the whole-game pass.
+- **Flight is frozen at `3b215fb`.** The player played `c82149d`, said
+  "movement is good", and later asked to stop movement tuning. The player's
+  word outranks the art-director's 1/5 score on `319442f`, so remaining
+  flight polish is not done and no flight work was given out. Any later
+  flight change waits for the player.
+- **Phone count badges are smaller than the worlds.** The player reported
+  the numbers were "enormous and take up the entire board on phone on
+  landscape". `game/page.js`'s `MAX_LABEL_SCALE` was lowered from 2.5 to
+  1.4 and phone badge proportions were trimmed. The player's words win over
+  BRIEF's "at least 26 picture px" line on a phone; at a 410 px wide stage
+  the board keeps the wide picture's proportions and numbers still read.
+- **Flying numbers pass through; planet numbers stay put.** After the player
+  reported numbers that "get stuck and wobbly", the dodge/hysteresis logic
+  for flying fleet badges was removed: each has a constant offset
+  `(0, -26 * labelScale)` from the rules fleet for its whole flight and
+  passes over planets, ships, counts and HUD. The no-overlap rule now
+  applies only to planet/attack/HUD badges, which ignore flying fleets.
+- **The drag wins and is deliberately bold.** The player asked for the drag
+  line "more prominent ... shows you where the ships will go"; PR #23 made
+  the beam, arrowheads and target reticle unmistakable on a phone with a
+  finger over the screen, drawn last over everything.
+- **Rival and difficulty unchanged.** The player said the game is "quite
+  hard to win, but that's okay. i enjoy it"; no rival, balance or rule
+  changes were made in round 3.
+
+## Art-director scores and what is still weakest
+
+- Last whole-game scores on `main` `e5065ba`: **Stop and look 4, Flight 4,
+  Weight 4, One place 4, Ships 4, Read at a glance 4** — nothing under 4,
+  so the three-look loop stopped after the first pass.
+- Drag-line PR #23 passed at `9daa8aa`: Read at a glance 4, Stop and look 4,
+  One place 4.
+- Still weakest: the default whole-map view (crowd and battle) is tidier
+  than dramatic — worlds 60-110 px and ships 20-26 px make the great fight
+  at planet 4 read as a golden swarm around a small world; the sky's
+  far-off depth barely shows; the ownership rings are louder than the
+  worlds; at 410 px wide the HUD drops to about 7 px tall; the last-planet
+  strip ends at 102.7 s before the end screen.
+- Three non-blocking findings (all on 4s) are in `BACKLOG.md`: the amber
+  twin hull reads as one golden dart at phone size; the planet-fall shock
+  wave is too quiet on the map/phone view; contested-world badges are
+  ambiguous at phone size (planet count vs inbound attack both read as a
+  pointed chip reading "17").
+
+## Round 4 started
+
+The player asked for press-and-hold defensive shields. Rules PR #21 and
+input PR #22 are reviewed and green, held open until this round is released;
+the shield drawing (ring, time left, hit reaction, charge HUD, hold ring)
+is still to be built.

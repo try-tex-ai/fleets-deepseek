@@ -97,3 +97,100 @@ Pull requests in this round, in merge order. All were squashed into `main`.
   before round 2 of `BRIEF.md`, and said their next message is about how
   the game looks. Test count on a fresh clone of `main` at `3019f2a`:
   `npm test` passed 61 tests (58 top-level plus 3 scene subtests).
+
+# Round 3 log: worth stopping to watch
+
+Pull requests in this round, in merge order. All were squashed into `main`.
+
+## Pull requests
+
+- **PR #16 — `round-3/flight`** (merged `3b215fb`): `game/draw/flight.js`,
+  `game/theme.js` (`PLANET_DRAW_SCALE`), `game/render.js`, `game/page.js`,
+  `test/flight.test.js`, `test/input.test.js`, `test/render.test.js`.
+  Lasting ship bodies with bounded pursuit motion, exact counts and a
+  400-body cap, post-win stepping, simple-look integration and scene
+  `look`; flight at `c82149d`.
+- **PR #17 — `round-3/renderer`** (merged `0961eb4`): `game/draw/index.js`,
+  `worlds.js`, `ships.js`, `marks.js`, `game/page.js`, `game/index.html`,
+  `game/style.css`, `game/theme.js`, `test/render-engine.test.js`,
+  `test/render-webgl.test.js`. WebGL2 look from `look/look-deepseek` wired
+  to the real match, resolution tiers, `?dots=full`, warm-up, reduced
+  motion, `?look=simple`, context-loss fallback, camera and `look`.
+- **PR #18 — `round-3/ships`** (merged `a6beb19`): `game/draw/ships.js`,
+  `test/draw-ships.test.js`. Designed blue swept-wing and amber twin hulls,
+  soft wakes, bolts with impact flashes, clear deaths; close-fight phone
+  ring clump cleared.
+- **PR #19 — `round-3/worlds`** (merged `ebf9532`): `game/draw/worlds.js`,
+  `test/draw-worlds.test.js`. Nine surface-distinct worlds, owner lights,
+  attack scars, ~3 s planet falls (last 4 s with camera lean-in), deep
+  layered sky, camera rules.
+- **PR #20 — `round-3/marks`** (merged `e5065ba`): `game/draw/marks.js`,
+  `test/draw-marks.test.js`, `game/page.js`, `test/input.test.js`. Dark
+  edge counts, owner colour+shape, attacks/defense, You/Rival score,
+  drag; flying numbers hold one fixed offset and pass over everything,
+  planet numbers stay still; phone label cap lowered to 1.4 and badge
+  proportions trimmed.
+- **PR #23 — `round-3/drag-line`** (merged `bafbca0`): `game/draw/marks.js`,
+  `test/draw-marks.test.js`. Bold outlined/haloed drag beams, start nodes,
+  notched arrowheads and mid-line arrows, target double reticle with
+  crosshair, source rings and per-source send counts, drawn last.
+- **PR #24 — `round-3/swarm`** (this PR): round-3 `swarm/NOTES.md`,
+  `swarm/BACKLOG.md`, `swarm/LOG.md`; merged by the captain and released
+  as `round-3`.
+
+## Send-backs
+
+- **PR #16 (`round-3/flight`):** `art-director` sent back head `319442f` at
+  Flight 1/5: launch had 7 of 26 departing ships pass inside planet 6's
+  drawn disc; tick 5350 had the 26-ship fleet in knots (1.4 world units
+  between closest centres); opening planet 7 had a ship vanish behind and
+  reappear on the face between ticks 310-312. The fix sessions ran out of
+  budget; commit `c82149d` kept every orbit ring clear of its world, and
+  the player then played `c82149d` and accepted movement ("movement is
+  good"), so the PR merged at `c82149d` as `3b215fb`.
+- **PR #17 (`round-3/renderer`):** `art-director` sent back head `3d94f1c`
+  with Read at a glance 2/5: flying/planet count badges jumped sides
+  (`launch` 3->4 fleet 26 ~220 px; 8->9 fleet 26 and planet 6's 27 swapped
+  sides; `battle` 2->3 blue 10 hopped) and close-fight phone deaths at
+  60.10/60.60 s were ring-heavy. Both findings were in files owned by the
+  step-3 tasks; the renderer merged on its 4/5 bring-over scores (Stop and
+  look, Weight, One place, Ships) so step 3 could land, and PR #18 and
+  PR #20 cleared the two findings before the whole-game pass.
+
+## Rescues
+
+- **PR #16 (`round-3/flight`):** the first flight session ran out of its
+  budget without pushing; a second stopped by a person left WIP commit
+  `4516b19` on `round-3/flight-second-try` (no PR); a retry with a
+  prescribed bounded pursuit model built PR #16;
+  after the art-director send-back, a fix session ran out of budget and
+  another was cancelled when the player said stop movement tuning. Commit
+  `c82149d` fixed the ring clearance and the player accepted it.
+- No other rescues in round 3.
+
+## Times a person stepped in
+
+- The player played PR #16 at `c82149d` and said "movement is good"; the
+  player later said "stop the movement tuning", so the flight session was
+  cancelled and movement froze at `3b215fb` (the player's word over the
+  art-director's flight score).
+- The player said the round-1 simple look was "very abstract and not cool"
+  and wanted the look from the earlier contest; round 3 brought over
+  `look/look-deepseek` and went further.
+- The player reported flying numbers jumping: "the numbers are jumping
+  around a lot as the fleets fly across the screen".
+- The player reported phone numbers "enormous and take up the entire board
+  on phone on landscape"; the label cap became 1.4x and badges were made
+  smaller than their worlds.
+- The player reported numbers "get stuck and wobbly. can they just pass
+  through?"; flying fleet numbers became a fixed-offset pass-through, and
+  the player later said "these are great now".
+- The player asked for the drag line "more prominent ... shows you where
+  the ships will go" (PR #23), and said the game is "quite hard to win,
+  but that's okay. i enjoy it" (rival/difficulty unchanged).
+- The player asked for round 4: "can we press and hold to raise defensive
+  shields"; rules PR #21 and input PR #22 were started beside round 3 and
+  held for merge after the round-3 release; shield drawing is next.
+- Fresh clone of `main` at `bafbca0`: `npm test` passed 130 tests, no
+  failures. `art-director` whole-game pass on `e5065ba`: all six scores 4,
+  nothing under 4.

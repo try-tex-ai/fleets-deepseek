@@ -20,6 +20,14 @@
  *   - a bright white-rimmed pill on the drag line is how many ships an order
  *     will launch.
  *
+ * The drag is a luminous white-gold beam with a thick dark outline, a soft
+ * halo, a glowing start node, a large notched arrowhead, and a mid-line
+ * chevron so its direction survives a finger over the target. Source worlds
+ * wear a bright owner-tinted ring with four pips and a send-count pill on
+ * their own beam; the destination wears a bold double reticle with cardinal
+ * crosshair ticks and diagonal pips. Every beam converges on that one target
+ * ring, and the whole drag draws after everything else.
+ *
  * Every badge carries its owner's shape and colour (circle for side 0,
  * hexagon for side 1, dashed grey for neutral), so ownership survives without
  * colour. Rings and arcs belong to the map and transform through the camera;
@@ -110,6 +118,7 @@ const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
 const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
+const DRAG_GOLD = '#ffcc55';
 // A flying fleet's badge centre sits this far above the rules fleet's own
 // position, in logical pixels at labelScale 1. It is the same vector for the
 // whole flight: no obstacle search, no side picking, no clamp, no easing.
@@ -2404,317 +2413,687 @@ export function sendCountFor(state, sourceId) {
   return total;
 }
 
-function drawDrag(ctx, state, layout, view, touch, labelScale, hideHud) {
-  if (!Array.isArray(view.sources) || view.sources.length === 0 || !view.pointer) return;
-  const pointerX = Number(view.pointer.x);
-  const pointerY = Number(view.pointer.y);
-  if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY)) return;
-
-  const sourceIds = [];
-  for (const id of view.sources) {
-    if (!sourceIds.includes(id)) sourceIds.push(id);
+function dragMetrics(touch, labelScale) {
+  const ls = labelScale;
+  if (touch) {
+    return {
+      labelScale: ls,
+      lineHalo: 28 + 8 * ls,
+      lineGlow: 17 + 5 * ls,
+      lineOutline: 10 + 4 * ls,
+      lineCore: 5.5 + 2.5 * ls,
+      lineSpark: 1.8 + 1.2 * ls,
+      arrowSize: 30 + 7 * ls,
+      arrowMin: 15 + 2 * ls,
+      arrowHalf: 0.8,
+      arrowOutline: 3.2 + 1.8 * ls,
+      midArrowSize: 12 + 4 * ls,
+      startGap: 10 + 6 * ls,
+      startGlow: 15 + 5 * ls,
+      startOutline: 6.5 + 2.2 * ls,
+      startCore: 5 + 2 * ls,
+      sourceRingPad: 16 + 9 * ls,
+      sourceGlow: 14 + 4 * ls,
+      sourceOutline: 8 + 3 * ls,
+      sourceCore: 4.5 + 1.8 * ls,
+      targetOuterPad: 18 + 17 * ls,
+      targetInnerPad: 12 + 10 * ls,
+      targetGap: 10 + 4 * ls,
+      targetGlow: 18 + 6 * ls,
+      targetOutline: 8 + 5 * ls,
+      targetCore: 5 + 3 * ls,
+      targetSpark: 1.5 + 1.2 * ls,
+      targetInnerOutline: 5.2 + 2.9 * ls,
+      targetInnerCore: 2.2 + 1.4 * ls,
+      tickGap: 4 + 2 * ls,
+      tickLength: 12 + 5 * ls,
+      tickWidth: 3.8 + 1.8 * ls,
+      pipRadius: 4.2 + 1.8 * ls,
+      pipGap: 6 + 3 * ls,
+      dash: [8 * ls, 6 * ls],
+    };
   }
-  const targetInfo =
-    view.target !== null &&
-    view.target !== undefined &&
-    !sourceIds.includes(view.target)
-      ? layout.viewPlanets.byId.get(view.target)
-      : null;
-  const sendLabels = [];
-  const sourceRing = (source) =>
-    source.radius + 18 + (touch ? 10 * labelScale : 0);
-  const targetOuter = (target) =>
-    target.radius + 21 + (touch ? 18 * labelScale : 0);
-  const targetInner = (target) =>
-    target.radius + 15 + (touch ? 10 * labelScale : 0);
+  return {
+    labelScale: ls,
+    lineHalo: 12,
+    lineGlow: 8,
+    lineOutline: 7.2,
+    lineCore: 4.2,
+    lineSpark: 1.6,
+    arrowSize: 22,
+    arrowMin: 12,
+    arrowHalf: 0.8,
+    arrowOutline: 3,
+    midArrowSize: 12,
+    startGap: 7.5,
+    startGlow: 10,
+    startOutline: 5.6,
+    startCore: 4,
+    sourceRingPad: 20,
+    sourceGlow: 10,
+    sourceOutline: 6.4,
+    sourceCore: 3.6,
+    targetOuterPad: 27,
+    targetInnerPad: 17,
+    targetGap: 6,
+    targetGlow: 12,
+    targetOutline: 7.4,
+    targetCore: 4.4,
+    targetSpark: 1.5,
+    targetInnerOutline: 5.6,
+    targetInnerCore: 2.6,
+    tickGap: 3.5,
+    tickLength: 11,
+    tickWidth: 3.4,
+    pipRadius: 3.4,
+    pipGap: 4.5,
+    dash: [7, 5],
+  };
+}
 
-  // Lines first.
-  for (const sourceId of sourceIds) {
-    const source = layout.viewPlanets.byId.get(sourceId);
-    if (!source) continue;
+function screenPlanetsFor(state, camera) {
+  const cam = sanitizeCamera(camera);
+  const zoomX = VIEW_WIDTH / cam.width;
+  const zoomY = VIEW_HEIGHT / cam.height;
+  const zoom = Math.min(zoomX, zoomY);
+  const planets = planetVisuals(state);
+  const list = [];
+  const byId = new Map();
+  for (const info of planets.list) {
+    const entry = {
+      ...info,
+      center: {
+        x: (info.center.x - cam.x) * zoomX,
+        y: (info.center.y - cam.y) * zoomY,
+      },
+      radius: info.radius * zoom,
+    };
+    list.push(entry);
+    byId.set(entry.id, entry);
+  }
+  return { list, byId, scale: planets.scale };
+}
+
+function arrowPoints(tipX, tipY, ux, uy, size, halfFactor) {
+  const backX = tipX - ux * size;
+  const backY = tipY - uy * size;
+  const notchX = tipX - ux * size * 0.56;
+  const notchY = tipY - uy * size * 0.56;
+  const halfW = size * halfFactor;
+  const px = -uy;
+  const py = ux;
+  return [
+    { x: tipX, y: tipY },
+    { x: backX + px * halfW, y: backY + py * halfW },
+    { x: notchX, y: notchY },
+    { x: backX - px * halfW, y: backY - py * halfW },
+  ];
+}
+
+function tracePolygon(ctx, points) {
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i += 1) {
+    if (i === 0) ctx.moveTo(points[i].x, points[i].y);
+    else ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.closePath();
+}
+
+function sendFallbackLabel(base, source, metrics, labelScale) {
+  const anchor = { x: source.center.x, y: source.center.y };
+  const baseAngle = -Math.PI / 2;
+  const clearRadius = source.clearRadius;
+  const baseClear = clearRadius + 4 * labelScale;
+  const baseDistance = baseClear + metrics.height / 2;
+  return {
+    ...base,
+    anchor,
+    baseAngle,
+    baseDistance,
+    baseClear,
+    clearRadius,
+    preferred: {
+      x: anchor.x + Math.cos(baseAngle) * baseDistance,
+      y: anchor.y + Math.sin(baseAngle) * baseDistance,
+    },
+  };
+}
+
+export function dragPlan({
+  state,
+  layout = null,
+  view = {},
+  touch = false,
+  labelScale = 1,
+  camera = null,
+} = {}) {
+  const safeView = view || {};
+  if (
+    !Array.isArray(safeView.sources) ||
+    safeView.sources.length === 0 ||
+    !safeView.pointer
+  ) {
+    return null;
+  }
+  const rawX = Number(safeView.pointer.x);
+  const rawY = Number(safeView.pointer.y);
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null;
+  const ls = sanitizeLabelScale(labelScale);
+  const isTouch = touch === true;
+  const metrics = dragMetrics(isTouch, ls);
+  const cam = sanitizeCamera(camera);
+  const zoomX = VIEW_WIDTH / cam.width;
+  const zoomY = VIEW_HEIGHT / cam.height;
+  const pointer = {
+    x: (rawX - cam.x) * zoomX,
+    y: (rawY - cam.y) * zoomY,
+  };
+  const planets =
+    layout && layout.viewPlanets && layout.viewPlanets.byId
+      ? layout.viewPlanets
+      : screenPlanetsFor(state, cam);
+  const sourceIds = [];
+  for (const id of safeView.sources) {
+    if (!sourceIds.includes(id) && planets.byId.has(id)) sourceIds.push(id);
+  }
+  if (sourceIds.length === 0) return null;
+  const targetId = safeView.target;
+  const targetInfo =
+    targetId !== null &&
+    targetId !== undefined &&
+    !sourceIds.includes(targetId)
+      ? planets.byId.get(targetId) || null
+      : null;
+  const targetOuterRadius = targetInfo
+    ? targetInfo.radius + metrics.targetOuterPad
+    : 0;
+  const targetInnerRadius = targetInfo
+    ? targetInfo.radius + metrics.targetInnerPad
+    : 0;
+  const targetRing = targetInfo
+    ? {
+        id: targetInfo.id,
+        x: targetInfo.center.x,
+        y: targetInfo.center.y,
+        center: targetInfo.center,
+        radius: targetInfo.radius,
+        outerRadius: targetOuterRadius,
+        innerRadius: targetInnerRadius,
+        tickInner: targetOuterRadius + metrics.tickGap,
+        tickOuter: targetOuterRadius + metrics.tickGap + metrics.tickLength,
+        ticks: [0, 1, 2, 3].map((i) => {
+          const angle = i * (TAU / 4);
+          return {
+            angle,
+            x0: Math.cos(angle) * (targetOuterRadius + metrics.tickGap),
+            y0: Math.sin(angle) * (targetOuterRadius + metrics.tickGap),
+            x1:
+              Math.cos(angle) *
+              (targetOuterRadius + metrics.tickGap + metrics.tickLength),
+            y1:
+              Math.sin(angle) *
+              (targetOuterRadius + metrics.tickGap + metrics.tickLength),
+          };
+        }),
+        pips: [1, 3, 5, 7].map((i) => {
+          const angle = i * (TAU / 8);
+          const radius = targetOuterRadius + metrics.pipGap;
+          return { angle, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+        }),
+      }
+    : null;
+  const sources = sourceIds.map((id) => {
+    const source = planets.byId.get(id);
+    return {
+      id,
+      source,
+      owner: source.owner,
+      color: ownerColor(source.owner),
+      light: ownerLight(source.owner),
+      shape: ownerShape(source.owner),
+      center: source.center,
+      radius: source.radius,
+      ringRadius: source.radius + metrics.sourceRingPad,
+    };
+  });
+  const lines = [];
+  const sendLabels = [];
+  for (const entry of sources) {
+    const { source } = entry;
     if (targetInfo && targetInfo.id === source.id) continue;
-    const endX = targetInfo ? targetInfo.center.x : pointerX;
-    const endY = targetInfo ? targetInfo.center.y : pointerY;
+    const endX = targetInfo ? targetInfo.center.x : pointer.x;
+    const endY = targetInfo ? targetInfo.center.y : pointer.y;
     const dx = endX - source.center.x;
     const dy = endY - source.center.y;
     const distance = Math.hypot(dx, dy);
-    const endPad = targetInfo
-      ? targetOuter(targetInfo) + (touch ? 5 * labelScale : 2)
-      : 0;
-    const startPad = sourceRing(source) + (touch ? 5 * labelScale : 2);
-    const sendCount = sendCountFor(state, source.id);
-    const metrics = badgeMetrics(countText(sendCount), SEND_BADGE, labelScale, 'send');
+    const sendCount = sendCountFor(state, entry.id);
     const text = countText(sendCount);
-
-    if (distance <= startPad + endPad + 4) {
-      const anchor = { x: source.center.x, y: source.center.y };
-      const baseAngle = -Math.PI / 2;
-      const clearRadius = source.clearRadius;
-      const baseClear = clearRadius + 4 * labelScale;
-      const baseDistance = baseClear + metrics.height / 2;
-      sendLabels.push({
-        kind: 'send',
-        owner: source.owner ?? 0,
-        shape: ownerShape(source.owner),
-        accent: ownerColor(source.owner),
-        text,
-        ...metrics,
-        labelScale,
-        anchor,
-        baseAngle,
-        baseDistance,
-        baseClear,
-        clearRadius,
-        preferred: {
-          x: anchor.x + Math.cos(baseAngle) * baseDistance,
-          y: anchor.y + Math.sin(baseAngle) * baseDistance,
-        },
-      });
+    const sendMetrics = badgeMetrics(text, SEND_BADGE, ls, 'send');
+    const baseLabel = {
+      kind: 'send',
+      sourceId: entry.id,
+      owner: entry.owner ?? 0,
+      shape: entry.shape,
+      accent: entry.color,
+      text,
+      ...sendMetrics,
+      labelScale: ls,
+    };
+    if (!(distance > 1)) {
+      sendLabels.push(sendFallbackLabel(baseLabel, source, sendMetrics, ls));
       continue;
     }
-
     const ux = dx / distance;
     const uy = dy / distance;
-    const startX = source.center.x + ux * startPad;
-    const startY = source.center.y + uy * startPad;
-    const tipX = endX - ux * endPad;
-    const tipY = endY - uy * endPad;
-    const color = ownerColor(source.owner);
-    const light = ownerLight(source.owner);
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(startX, startY);
-    ctx.lineTo(tipX, tipY);
-    if (touch) {
-      const haloWidth = 12 + 2 * labelScale;
-      const outlineWidth = 8 + 2 * labelScale;
-      const coreWidth = 4 + 1.2 * labelScale;
-      const arrowSize = 14 + 3 * labelScale;
-      const arrowOutline = 2.5 + 0.8 * labelScale;
-      const startDot = 5.5 + 1.5 * labelScale;
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.4;
-      ctx.lineWidth = haloWidth;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = outlineWidth;
-      ctx.stroke();
-      ctx.strokeStyle = SOURCE_HIGHLIGHT;
-      ctx.lineWidth = coreWidth;
-      ctx.stroke();
-      const baseX = tipX - ux * arrowSize;
-      const baseY = tipY - uy * arrowSize;
-      const perpX = -uy;
-      const perpY = ux;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(baseX + perpX * arrowSize * 0.62, baseY + perpY * arrowSize * 0.62);
-      ctx.lineTo(baseX - perpX * arrowSize * 0.62, baseY - perpY * arrowSize * 0.62);
-      ctx.closePath();
-      ctx.fillStyle = light;
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = arrowOutline;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(startX, startY, startDot, 0, TAU);
-      ctx.fillStyle = SOURCE_HIGHLIGHT;
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = arrowOutline;
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.24;
-      ctx.lineWidth = 10;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 6.5;
-      ctx.stroke();
-      ctx.strokeStyle = light;
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      const arrowSize = 11;
-      const baseX = tipX - ux * arrowSize;
-      const baseY = tipY - uy * arrowSize;
-      const perpX = -uy;
-      const perpY = ux;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(baseX + perpX * arrowSize * 0.62, baseY + perpY * arrowSize * 0.62);
-      ctx.lineTo(baseX - perpX * arrowSize * 0.62, baseY - perpY * arrowSize * 0.62);
-      ctx.closePath();
-      ctx.fillStyle = light;
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(startX, startY, 4.2, 0, TAU);
-      ctx.fillStyle = light;
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 2;
-      ctx.stroke();
+    const startPad = entry.ringRadius + metrics.startGap;
+    const endPad = targetRing
+      ? targetRing.outerRadius + metrics.targetGap
+      : 0;
+    const lineLength = distance - startPad - endPad;
+    if (lineLength <= 8) {
+      sendLabels.push(sendFallbackLabel(baseLabel, source, sendMetrics, ls));
+      continue;
     }
-    ctx.restore();
-
-    const midX = startX + (tipX - startX) * 0.56;
-    const midY = startY + (tipY - startY) * 0.56;
-    sendLabels.push({
-      kind: 'send',
-      owner: source.owner ?? 0,
-      shape: ownerShape(source.owner),
-      accent: ownerColor(source.owner),
+    const start = {
+      x: source.center.x + ux * startPad,
+      y: source.center.y + uy * startPad,
+    };
+    const tip = {
+      x: endX - ux * endPad,
+      y: endY - uy * endPad,
+    };
+    const arrowSize = clamp(
+      lineLength * 0.4 + 2,
+      metrics.arrowMin,
+      metrics.arrowSize,
+    );
+    const arrow = arrowPoints(
+      tip.x,
+      tip.y,
+      ux,
+      uy,
+      arrowSize,
+      metrics.arrowHalf,
+    );
+    const midTipDist = Math.min(
+      0.58 * lineLength,
+      lineLength - arrowSize - 10,
+    );
+    const midSize = Math.min(
+      metrics.midArrowSize,
+      midTipDist - metrics.startOutline - 4,
+    );
+    const midArrow =
+      midSize >= 8
+        ? arrowPoints(
+            start.x + ux * midTipDist,
+            start.y + uy * midTipDist,
+            ux,
+            uy,
+            midSize,
+            metrics.arrowHalf,
+          )
+        : null;
+    const midBadge = {
+      x: start.x + (tip.x - start.x) * 0.42,
+      y: start.y + (tip.y - start.y) * 0.42,
+    };
+    lines.push({
+      sourceId: entry.id,
+      owner: entry.owner,
+      color: entry.color,
+      light: entry.light,
+      shape: entry.shape,
+      source: entry.source,
+      sourceRing: entry.ringRadius,
+      start,
+      tip,
+      end: { x: endX, y: endY },
+      ux,
+      uy,
+      distance,
+      lineLength,
+      arrowSize,
+      arrow,
+      midArrow,
+      startDot: {
+        x: start.x,
+        y: start.y,
+        glow: metrics.startGlow,
+        outline: metrics.startOutline,
+        core: metrics.startCore,
+      },
+      sendCount,
       text,
-      ...metrics,
-      labelScale,
-      anchor: { x: midX, y: midY },
+    });
+    sendLabels.push({
+      ...baseLabel,
+      anchor: midBadge,
       baseAngle: uy >= 0 ? -Math.PI / 2 : Math.PI / 2,
       baseDistance: 0,
       baseClear: 0,
       clearRadius: 0,
-      preferred: { x: midX, y: midY },
+      preferred: { ...midBadge },
     });
   }
+  return {
+    touch: isTouch,
+    labelScale: ls,
+    pointer,
+    metrics,
+    sourceIds,
+    sources,
+    targetInfo,
+    targetRing,
+    lines,
+    sendLabels,
+  };
+}
 
-  // Source rings.
-  for (const sourceId of sourceIds) {
-    const source = layout.viewPlanets.byId.get(sourceId);
-    if (!source) continue;
-    const owner = source.owner;
-    ctx.save();
-    ctx.translate(source.center.x, source.center.y);
-    ctx.lineCap = 'round';
-    if (touch) {
-      const ringRadius = sourceRing(source);
-      const haloWidth = 10 + 4 * labelScale;
-      const ringWidth = 4 + 1.5 * labelScale;
-      const dotRadius = 4 + 1.5 * labelScale;
-      const dotOutline = 2 + 0.6 * labelScale;
-      ctx.beginPath();
-      ctx.arc(0, 0, ringRadius, 0, TAU);
-      ctx.strokeStyle = ownerLight(owner);
-      ctx.globalAlpha = 0.36;
-      ctx.lineWidth = haloWidth;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = ringWidth + 4;
-      ctx.stroke();
-      ctx.strokeStyle = SOURCE_HIGHLIGHT;
-      ctx.lineWidth = ringWidth;
-      ctx.stroke();
-      for (let i = 0; i < 4; i += 1) {
-        const angle = -Math.PI / 2 + i * (TAU / 4);
-        ctx.beginPath();
-        ctx.arc(Math.cos(angle) * ringRadius, Math.sin(angle) * ringRadius, dotRadius, 0, TAU);
-        ctx.fillStyle = SOURCE_HIGHLIGHT;
-        ctx.fill();
-        ctx.strokeStyle = OUTLINE;
-        ctx.lineWidth = dotOutline;
-        ctx.stroke();
-      }
-    } else {
-      const ringRadius = sourceRing(source);
-      ctx.beginPath();
-      ctx.arc(0, 0, ringRadius, 0, TAU);
-      ctx.strokeStyle = ownerLight(owner);
-      ctx.globalAlpha = 0.3;
-      ctx.lineWidth = 8;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 5.2;
-      ctx.stroke();
-      ctx.strokeStyle = SOURCE_HIGHLIGHT;
-      ctx.lineWidth = 2.8;
-      ctx.stroke();
-      ctx.fillStyle = SOURCE_HIGHLIGHT;
-      for (let i = 0; i < 4; i += 1) {
-        const angle = -Math.PI / 2 + i * (TAU / 4);
-        ctx.beginPath();
-        ctx.arc(Math.cos(angle) * ringRadius, Math.sin(angle) * ringRadius, 2.5, 0, TAU);
-        ctx.fill();
-      }
-    }
-    ctx.restore();
+function strokeDragLine(ctx, line, lineWidth, color, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(line.start.x, line.start.y);
+  ctx.lineTo(line.tip.x, line.tip.y);
+  ctx.stroke();
+}
+
+function drawDragArrowhead(ctx, points, size, ux, uy, color, metrics) {
+  const tip = points[0];
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  tracePolygon(ctx, points);
+  ctx.globalAlpha = 0.28;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(metrics.lineGlow * 1.1, metrics.arrowOutline * 2.2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.34;
+  ctx.strokeStyle = DRAG_GOLD;
+  ctx.lineWidth = Math.max(metrics.lineGlow * 0.8, metrics.arrowOutline * 1.6);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = TARGET_HIGHLIGHT;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = metrics.arrowOutline;
+  ctx.stroke();
+  const inner = arrowPoints(tip.x, tip.y, ux, uy, size * 0.54, metrics.arrowHalf);
+  tracePolygon(ctx, inner);
+  ctx.fillStyle = SOURCE_HIGHLIGHT;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStartNode(ctx, dot, color, metrics) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(dot.x, dot.y, dot.glow, 0, TAU);
+  ctx.globalAlpha = 0.34;
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(dot.x, dot.y, dot.glow * 0.68, 0, TAU);
+  ctx.globalAlpha = 0.32;
+  ctx.fillStyle = DRAG_GOLD;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(dot.x, dot.y, dot.outline, 0, TAU);
+  ctx.fillStyle = OUTLINE;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(dot.x, dot.y, dot.core + metrics.startCore * 0.28, 0, TAU);
+  ctx.fillStyle = TARGET_HIGHLIGHT;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(dot.x, dot.y, dot.core, 0, TAU);
+  ctx.fillStyle = SOURCE_HIGHLIGHT;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawTargetReticle(ctx, ring, metrics) {
+  ctx.save();
+  ctx.translate(ring.x, ring.y);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Soft luminous halo, then the dark-outlined gold-and-white outer ring.
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.outerRadius, 0, TAU);
+  ctx.strokeStyle = DRAG_GOLD;
+  ctx.globalAlpha = 0.24;
+  ctx.lineWidth = metrics.targetGlow;
+  ctx.stroke();
+  ctx.strokeStyle = TARGET_HIGHLIGHT;
+  ctx.globalAlpha = 0.30;
+  ctx.lineWidth = metrics.targetGlow * 0.62;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.outerRadius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = metrics.targetOutline;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.outerRadius, 0, TAU);
+  ctx.strokeStyle = TARGET_HIGHLIGHT;
+  ctx.lineWidth = metrics.targetCore;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.outerRadius, 0, TAU);
+  ctx.strokeStyle = SOURCE_HIGHLIGHT;
+  ctx.lineWidth = metrics.targetSpark;
+  ctx.stroke();
+
+  // A dashed inner ring keeps the reticle from reading as a plain owner ring.
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash(metrics.dash);
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.innerRadius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = metrics.targetInnerOutline;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, ring.innerRadius, 0, TAU);
+  ctx.strokeStyle = TARGET_HIGHLIGHT;
+  ctx.lineWidth = metrics.targetInnerCore;
+  ctx.stroke();
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+  // Four long cardinal crosshair ticks outside the ring.
+  for (const tick of ring.ticks) {
+    ctx.beginPath();
+    ctx.moveTo(tick.x0, tick.y0);
+    ctx.lineTo(tick.x1, tick.y1);
+    ctx.strokeStyle = OUTLINE;
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = metrics.tickWidth + 4.4 * metrics.labelScale;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = TARGET_HIGHLIGHT;
+    ctx.lineWidth = metrics.tickWidth;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(tick.x1, tick.y1, metrics.tickWidth * 0.42, 0, TAU);
+    ctx.fillStyle = SOURCE_HIGHLIGHT;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2.2 * metrics.labelScale;
+    ctx.stroke();
   }
 
-  // Target ring.
-  if (targetInfo) {
-    ctx.save();
-    ctx.translate(targetInfo.center.x, targetInfo.center.y);
-    ctx.lineCap = 'round';
-    if (touch) {
-      const outerRadius = targetOuter(targetInfo);
-      const innerRadius = targetInner(targetInfo);
-      const outerWidth = 4 + 1.5 * labelScale;
-      const innerWidth = 3 + 1.2 * labelScale;
-      ctx.strokeStyle = OUTLINE;
-      ctx.globalAlpha = 0.85;
-      ctx.beginPath();
-      ctx.arc(0, 0, outerRadius, 0, TAU);
-      ctx.lineWidth = outerWidth + 4;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, innerRadius, 0, TAU);
-      ctx.lineWidth = innerWidth + 4;
-      ctx.stroke();
-      ctx.strokeStyle = TARGET_HIGHLIGHT;
-      ctx.globalAlpha = 1;
-      ctx.beginPath();
-      ctx.arc(0, 0, outerRadius, 0, TAU);
-      ctx.lineWidth = outerWidth;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, innerRadius, 0, TAU);
-      ctx.lineWidth = innerWidth;
-      ctx.stroke();
-    } else {
-      const outerRadius = targetOuter(targetInfo);
-      const innerRadius = targetInner(targetInfo);
-      ctx.strokeStyle = OUTLINE;
-      ctx.globalAlpha = 0.62;
-      ctx.beginPath();
-      ctx.arc(0, 0, outerRadius, 0, TAU);
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = TARGET_HIGHLIGHT;
-      ctx.globalAlpha = 0.96;
-      ctx.beginPath();
-      ctx.arc(0, 0, outerRadius, 0, TAU);
-      ctx.lineWidth = 2.6;
-      ctx.stroke();
-      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([6, 4]);
-      ctx.strokeStyle = OUTLINE;
-      ctx.globalAlpha = 0.58;
-      ctx.beginPath();
-      ctx.arc(0, 0, innerRadius, 0, TAU);
-      ctx.lineWidth = 4;
-      ctx.stroke();
-      ctx.strokeStyle = TARGET_HIGHLIGHT;
-      ctx.globalAlpha = 0.88;
-      ctx.beginPath();
-      ctx.arc(0, 0, innerRadius, 0, TAU);
-      ctx.lineWidth = 1.9;
-      ctx.stroke();
-      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
-    }
-    ctx.restore();
+  // Four bright diagonal pips finish the target crosshair.
+  for (const pip of ring.pips) {
+    ctx.beginPath();
+    ctx.arc(pip.x, pip.y, metrics.pipRadius, 0, TAU);
+    ctx.fillStyle = TARGET_HIGHLIGHT;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2.4 * metrics.labelScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(pip.x, pip.y, metrics.pipRadius * 0.42, 0, TAU);
+    ctx.fillStyle = SOURCE_HIGHLIGHT;
+    ctx.fill();
   }
+  ctx.restore();
+}
 
-  // How many ships will go, one badge per source line, on top of the line.
+function drawSourceRing(ctx, entry, metrics) {
+  ctx.save();
+  ctx.translate(entry.center.x, entry.center.y);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(0, 0, entry.ringRadius, 0, TAU);
+  ctx.strokeStyle = entry.light;
+  ctx.globalAlpha = 0.34;
+  ctx.lineWidth = metrics.sourceGlow;
+  ctx.stroke();
+  ctx.strokeStyle = DRAG_GOLD;
+  ctx.globalAlpha = 0.26;
+  ctx.lineWidth = metrics.sourceGlow * 0.58;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, entry.ringRadius, 0, TAU);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = metrics.sourceOutline;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, entry.ringRadius, 0, TAU);
+  ctx.strokeStyle = SOURCE_HIGHLIGHT;
+  ctx.lineWidth = metrics.sourceCore;
+  ctx.stroke();
+  for (let i = 0; i < 4; i += 1) {
+    const angle = -Math.PI / 2 + i * (TAU / 4);
+    const px = Math.cos(angle) * entry.ringRadius;
+    const py = Math.sin(angle) * entry.ringRadius;
+    ctx.beginPath();
+    ctx.arc(px, py, metrics.pipRadius, 0, TAU);
+    ctx.fillStyle = entry.light;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2.4 * metrics.labelScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py, metrics.pipRadius * 0.42, 0, TAU);
+    ctx.fillStyle = SOURCE_HIGHLIGHT;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSendLeader(ctx, badge, metrics) {
+  if (!badge.anchor) return;
+  const dx = badge.anchor.x - badge.x;
+  const dy = badge.anchor.y - badge.y;
+  const distance = Math.hypot(dx, dy);
+  if (!(distance > 2)) return;
+  const ux = dx / distance;
+  const uy = dy / distance;
+  const edge =
+    Math.min(
+      Math.abs(ux) > 1e-5 ? badge.width / 2 / Math.abs(ux) : Infinity,
+      Math.abs(uy) > 1e-5 ? badge.height / 2 / Math.abs(uy) : Infinity,
+    ) +
+    3 * metrics.labelScale;
+  if (distance <= edge + 2) return;
+  const x0 = badge.x + ux * edge;
+  const y0 = badge.y + uy * edge;
+  const x1 = badge.anchor.x - ux * 4 * metrics.labelScale;
+  const y1 = badge.anchor.y - uy * 4 * metrics.labelScale;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = Math.max(3.0, 3.6 * metrics.labelScale);
+  ctx.stroke();
+  ctx.strokeStyle = TARGET_HIGHLIGHT;
+  ctx.globalAlpha = 0.95;
+  ctx.lineWidth = Math.max(1.4, 1.7 * metrics.labelScale);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(badge.anchor.x, badge.anchor.y, Math.max(2.2, 2.8 * metrics.labelScale), 0, TAU);
+  ctx.fillStyle = SOURCE_HIGHLIGHT;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = Math.max(1.2, 1.5 * metrics.labelScale);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDrag(ctx, state, layout, view, touch, labelScale, hideHud, camera) {
+  const plan = dragPlan({
+    state,
+    layout,
+    view,
+    touch,
+    labelScale,
+    camera,
+  });
+  if (!plan) return;
+  const m = plan.metrics;
+
+  // Source rings go under their beams, so each line visibly leaves a marked
+  // world and its start node.
+  for (const entry of plan.sources) drawSourceRing(ctx, entry, m);
+
+  // Every order beam in layers: all halos first, then all dark outlines and
+  // white-gold cores, so converging beams stay distinct instead of smearing.
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const line of plan.lines) {
+    strokeDragLine(ctx, line, m.lineHalo, line.color, 0.32);
+    strokeDragLine(ctx, line, m.lineGlow, DRAG_GOLD, 0.36);
+  }
+  for (const line of plan.lines) {
+    strokeDragLine(ctx, line, m.lineOutline, OUTLINE, 1);
+    strokeDragLine(ctx, line, m.lineCore, TARGET_HIGHLIGHT, 1);
+    strokeDragLine(ctx, line, m.lineSpark, SOURCE_HIGHLIGHT, 1);
+  }
+  for (const line of plan.lines) {
+    if (line.midArrow) {
+      drawDragArrowhead(
+        ctx,
+        line.midArrow,
+        m.midArrowSize,
+        line.ux,
+        line.uy,
+        line.color,
+        m,
+      );
+    }
+    drawDragArrowhead(
+      ctx,
+      line.arrow,
+      line.arrowSize,
+      line.ux,
+      line.uy,
+      line.color,
+      m,
+    );
+    drawStartNode(ctx, line.startDot, line.color, m);
+  }
+  ctx.restore();
+
+  // The destination reticle goes over ships and worlds, after the arrowheads.
+  if (plan.targetRing) drawTargetReticle(ctx, plan.targetRing, m);
+
+  // How many ships will go, one badge per source line, clear of worlds and
+  // of the target reticle and readable over everything else.
   const forbidden = [];
   for (const placed of layout.placements) {
     forbidden.push({ kind: 'rect', ...placed.rect });
   }
   if (!hideHud) {
-    const hud = hudLayout(state, labelScale);
+    const hud = hudLayout(state, plan.labelScale);
     for (const rect of hud.rects) {
       forbidden.push({
         kind: 'rect',
@@ -2725,13 +3104,36 @@ function drawDrag(ctx, state, layout, view, touch, labelScale, hideHud) {
       });
     }
   }
+  for (const planet of layout.viewPlanets.list) {
+    forbidden.push({
+      kind: 'circle',
+      x: planet.center.x,
+      y: planet.center.y,
+      r: planet.radius + 8 * plan.labelScale,
+    });
+  }
+  if (plan.targetRing) {
+    forbidden.push({
+      kind: 'circle',
+      x: plan.targetRing.x,
+      y: plan.targetRing.y,
+      r: plan.targetRing.tickOuter + 6 * plan.labelScale,
+    });
+  }
   const bounds = {
     minX: LABEL_EDGE_MARGIN,
     minY: LABEL_EDGE_MARGIN,
     maxX: VIEW_WIDTH - LABEL_EDGE_MARGIN,
     maxY: VIEW_HEIGHT - LABEL_EDGE_MARGIN,
   };
-  const placedSend = placeLabels(sendLabels, forbidden, bounds);
+  const placedSend = [];
+  for (const label of plan.sendLabels) {
+    const [placed] = placeLabels([label], forbidden, bounds);
+    if (!placed) continue;
+    placedSend.push(placed);
+    forbidden.push({ kind: 'rect', ...placed.rect });
+  }
+  for (const badge of placedSend) drawSendLeader(ctx, badge, m);
   for (const badge of placedSend) drawBadge(ctx, badge);
 }
 
@@ -2804,6 +3206,7 @@ export function createMarks(canvas) {
       touch,
       labelScale,
       hideHud,
+      cam,
     );
     return layout;
   }
