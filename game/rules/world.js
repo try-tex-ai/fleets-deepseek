@@ -13,10 +13,14 @@
  *                            returns state; does nothing once winner(state)
  *                            is non-null.
  * - winner(state)         -> null, or { side: 0|1, why, tick }
+ * - canRaiseShield(state, planetId), raiseShield(state, planetId)
+ *                         -> shield rules for side 0 (the player)
  * - nextRandom(state)     -> next float in [0, 1) from the state's PRNG
  * - planetById(state, id), planetsOf(state, side), fleetsOf(state, side),
  *   shipsOf(state, side)  -> read-only selectors
- * - TICK_RATE, DT, BOARD, LAUNCH_FRACTION, EVENT_TICKS -> rule constants
+ * - TICK_RATE, DT, BOARD, LAUNCH_FRACTION, EVENT_TICKS, SHIELD_TICKS,
+ *   SHIELD_RECHARGE_TICKS, SHIELD_START_CHARGES, SHIELD_MAX_CHARGES
+ *                          -> rule constants
  *
  * Orders
  * ------
@@ -30,22 +34,26 @@
  *
  * Step order
  * ----------
- * 1. Production: owned planets advance buildProgress and add ships to orbit.
- * 2. Orders: launches create in-flight fleets.
- * 3. Abilities: each registered ship kind's ability.onTick(state, ctx) runs
+ * 1. Shield recharge: side 0 recovers one charge every SHIELD_RECHARGE_TICKS
+ *    steps while below SHIELD_MAX_CHARGES.
+ * 2. Production: owned planets advance buildProgress and add ships to orbit.
+ * 3. Orders: launches create in-flight fleets.
+ * 4. Abilities: each registered ship kind's ability.onTick(state, ctx) runs
  *    once (see game/ships/basic.js for the contract).
- * 4. Movement: in-flight fleets fly straight to their target; hostile fleets
+ * 5. Movement: in-flight fleets fly straight to their target; hostile fleets
  *    within CONTACT_RADIUS hold and fight, and the survivor flies on. Fleets
  *    reaching their target planet join its orbit there.
- * 5. Flight combat: hostile fleets within CONTACT_RADIUS trade damage.
- * 6. Planet combat: hostile fleets at the same planet fight; attackers wear
+ * 6. Flight combat: hostile fleets within CONTACT_RADIUS trade damage.
+ * 7. Planet combat: hostile fleets at the same planet fight; attackers wear
  *    down the planet's defence once no defenders orbit it; a planet whose
  *    defence reaches 0 with exactly one side's ships surviving changes hands
  *    and its surviving attackers orbit it (defence resets to maxDefense).
  *    Planet defence does not regenerate on its own.
- * 7. Cleanup: dead fleets are removed, fleets at the same planet with the
+ * 8. Shield expiry: every active shield loses one tick; a shield raised with
+ *    SHIELD_TICKS protects for exactly SHIELD_TICKS steps.
+ * 9. Cleanup: dead fleets are removed, fleets at the same planet with the
  *    same owner and kind merge, and planet.ships is resynced.
- * 8. Events older than EVENT_TICKS are pruned.
+ * 10. Events older than EVENT_TICKS are pruned.
  *
  * Combat
  * ------
@@ -73,6 +81,7 @@
  *     buildKind,              // ship kind id this planet builds
  *     buildProgress,          // [0, 1) progress toward the next ship
  *     buildRate,              // ships per second: radius / (BASE_RADIUS * buildTime)
+ *     shieldTicks,            // remaining shield ticks; 0 means no shield
  *   }],
  *   fleets: [{
  *     id, owner, kind, count,
@@ -82,6 +91,10 @@
  *     angle,                  // orbiter: orbital angle; in flight: heading
  *     pendingDamage,          // fractional damage carried between steps
  *   }],
+ *   shieldBank: [             // one entry per side
+ *     { charges, rechargeTicks }, // side 0 (player): starts 2, max 3
+ *     { charges, rechargeTicks }, // side 1 (rival): always 0, 0
+ *   ],
  *   events: [ ... ],          // oldest first; only the last EVENT_TICKS ticks kept
  *   nextFleetId,              // next id to give a new fleet
  * }
@@ -94,6 +107,17 @@
  * - { type: 'launch', planet, owner, count, kind }
  * - { type: 'death', x, y, owner, count }   // ships lost from one fleet
  * - { type: 'capture', planet, previousOwner, newOwner }
+ * - { type: 'shieldRaise', planet, owner }
+ * - { type: 'shieldHit', planet, owner }    // at most one per planet per step
+ *
+ * Shields
+ * -------
+ * Only side 0 can raise shields, on a planet it owns, for one at a time on
+ * that planet and while it has a charge (SHIELD_START_CHARGES to start,
+ * SHIELD_MAX_CHARGES at most). A shield lasts SHIELD_TICKS steps, halves the
+ * incoming damage of the planet owner's orbiting ships in planet combat, and
+ * ends early when the planet changes hands. Planet defence and attackers are
+ * not shielded, and flight combat is unaffected.
  *
  * Win condition
  * -------------
@@ -114,6 +138,10 @@ export const DT = 1 / TICK_RATE;
 export const BOARD = Object.freeze({ width: 1000, height: 600 });
 export const LAUNCH_FRACTION = 0.5;
 export const EVENT_TICKS = 120;
+export const SHIELD_TICKS = 900;
+export const SHIELD_RECHARGE_TICKS = 3600;
+export const SHIELD_START_CHARGES = 2;
+export const SHIELD_MAX_CHARGES = 3;
 
 const BASE_RADIUS = 20;
 const DEFENSE_PER_RADIUS = 2;
@@ -150,6 +178,10 @@ export function createMatch({ seed = 1 } = {}) {
     board: { width: BOARD.width, height: BOARD.height },
     planets: [],
     fleets: [],
+    shieldBank: [
+      { charges: SHIELD_START_CHARGES, rechargeTicks: 0 },
+      { charges: 0, rechargeTicks: 0 },
+    ],
     events: [],
     nextFleetId: 1,
   };
@@ -168,6 +200,7 @@ export function createMatch({ seed = 1 } = {}) {
       buildKind: DEFAULT_KIND,
       buildProgress: 0,
       buildRate: buildRateFor(spec.radius, DEFAULT_KIND),
+      shieldTicks: 0,
     });
   }
 
@@ -185,6 +218,7 @@ export function step(state, orders = []) {
 
   state.tick += 1;
 
+  advanceShieldRecharge(state);
   runProduction(state);
   if (Array.isArray(orders)) {
     for (const order of orders) applyOrder(state, order);
@@ -193,6 +227,7 @@ export function step(state, orders = []) {
   moveFleets(state);
   resolveFlightCombat(state);
   resolvePlanetCombat(state);
+  advanceShieldTicks(state);
   cleanup(state);
   pruneEvents(state);
 
@@ -245,6 +280,50 @@ export function shipsOf(state, side) {
     if (fleet.owner === side && fleet.count > 0) total += fleet.count;
   }
   return total;
+}
+
+export function canRaiseShield(state, planetId) {
+  if (!state || winner(state)) return false;
+  const planet = planetById(state, planetId);
+  if (!planet) return false;
+  if (planet.owner !== 0) return false;
+  if (planet.shieldTicks !== 0) return false;
+  const bank = state.shieldBank && state.shieldBank[0];
+  if (!bank || !(bank.charges > 0)) return false;
+  return true;
+}
+
+export function raiseShield(state, planetId) {
+  if (!canRaiseShield(state, planetId)) return false;
+  const planet = planetById(state, planetId);
+  planet.shieldTicks = SHIELD_TICKS;
+  state.shieldBank[0].charges -= 1;
+  emit(state, {
+    type: 'shieldRaise',
+    planet: planet.id,
+    owner: planet.owner,
+  });
+  return true;
+}
+
+function advanceShieldRecharge(state) {
+  const bank = state.shieldBank && state.shieldBank[0];
+  if (!bank) return;
+  if (bank.charges >= SHIELD_MAX_CHARGES) {
+    bank.rechargeTicks = 0;
+    return;
+  }
+  bank.rechargeTicks += 1;
+  if (bank.rechargeTicks >= SHIELD_RECHARGE_TICKS) {
+    bank.charges = Math.min(SHIELD_MAX_CHARGES, bank.charges + 1);
+    bank.rechargeTicks = 0;
+  }
+}
+
+function advanceShieldTicks(state) {
+  for (const planet of state.planets) {
+    if (planet.shieldTicks > 0) planet.shieldTicks -= 1;
+  }
 }
 
 function buildRateFor(radius, kindId) {
@@ -597,21 +676,35 @@ function resolvePlanetCombat(state) {
       let power1 = 0;
       for (const fleet of side0) power0 += fleetPower(fleet);
       for (const fleet of side1) power1 += fleetPower(fleet);
+      const shielded = planet.shieldTicks > 0;
       // Each side deals its total power once per step, split across the other
       // side's fleets in proportion to each fleet's power (equal damage per
-      // ship), never once per opposing fleet.
+      // ship), never once per opposing fleet. A shield halves the incoming
+      // damage of the planet owner's orbiting ships only; attackers are
+      // unaffected.
       const incoming = new Map();
       for (const fleet of side0) {
-        incoming.set(fleet.id, power1 * (fleetPower(fleet) / power0));
+        let share = power1 * (fleetPower(fleet) / power0);
+        if (shielded && planet.owner === 0) share /= 2;
+        incoming.set(fleet.id, share);
       }
       for (const fleet of side1) {
-        incoming.set(fleet.id, power0 * (fleetPower(fleet) / power1));
+        let share = power0 * (fleetPower(fleet) / power1);
+        if (shielded && planet.owner === 1) share /= 2;
+        incoming.set(fleet.id, share);
       }
       applyDamageGroups(
         state,
         [...groupFleetsByOwnerAndPower(side0), ...groupFleetsByOwnerAndPower(side1)],
         incoming,
       );
+      if (shielded && (planet.owner === 0 || planet.owner === 1)) {
+        emit(state, {
+          type: 'shieldHit',
+          planet: planet.id,
+          owner: planet.owner,
+        });
+      }
     }
 
     const defenders = present.filter((fleet) => fleet.count > 0 && fleet.owner === planet.owner);
@@ -630,6 +723,7 @@ function resolvePlanetCombat(state) {
         const previousOwner = planet.owner;
         const newOwner = attackers[0].owner;
         planet.owner = newOwner;
+        planet.shieldTicks = 0;
         planet.defense = planet.maxDefense;
         planet.buildProgress = 0;
         emit(state, {
