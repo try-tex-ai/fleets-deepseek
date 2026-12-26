@@ -7,6 +7,8 @@
  */
 
 export const TOUCH_SAMPLE_STEP = 10;
+export const HOLD_TICKS = 30;
+export const HOLD_SLOP = 10;
 
 export function createGesture() {
   return {
@@ -18,6 +20,10 @@ export function createGesture() {
     pointer: null,
     target: null,
     touch: false,
+    hold: null,
+    holdOrigin: null,
+    holdTicks: 0,
+    consumedPointerId: null,
   };
 }
 
@@ -30,6 +36,10 @@ export function resetGesture(gesture) {
   gesture.pointer = null;
   gesture.target = null;
   gesture.touch = false;
+  gesture.hold = null;
+  gesture.holdOrigin = null;
+  gesture.holdTicks = 0;
+  gesture.consumedPointerId = null;
 }
 
 export function canStartPointer(event) {
@@ -48,6 +58,56 @@ export function startGesture(gesture, { pointerId, pointerType, hit, point }) {
   gesture.pointer = point;
   gesture.target = hit;
   gesture.touch = pointerType === 'touch';
+  gesture.hold = null;
+  gesture.holdOrigin = null;
+  gesture.holdTicks = 0;
+  gesture.consumedPointerId = null;
+}
+
+export function beginHold(gesture, planetId, point, canRaise) {
+  gesture.hold = {
+    planetId,
+    progress: 0,
+    canRaise: Boolean(canRaise),
+  };
+  gesture.holdOrigin = point ? { x: point.x, y: point.y } : null;
+  gesture.holdTicks = 0;
+}
+
+export function clearHold(gesture) {
+  gesture.hold = null;
+  gesture.holdOrigin = null;
+  gesture.holdTicks = 0;
+}
+
+export function holdMovedBeyondSlop(gesture, point, slop = HOLD_SLOP) {
+  if (!gesture.hold) return false;
+  if (!gesture.holdOrigin || !point) return true;
+  const dx = point.x - gesture.holdOrigin.x;
+  const dy = point.y - gesture.holdOrigin.y;
+  return Math.hypot(dx, dy) > slop;
+}
+
+export function advanceHold(gesture, canRaise) {
+  if (!gesture.hold || gesture.holdTicks >= HOLD_TICKS) return 'idle';
+  gesture.holdTicks += 1;
+  gesture.hold.progress = gesture.holdTicks / HOLD_TICKS;
+  gesture.hold.canRaise = Boolean(canRaise);
+  if (gesture.holdTicks < HOLD_TICKS) return 'holding';
+  return gesture.hold.canRaise ? 'raise' : 'done';
+}
+
+export function consumeGesture(gesture) {
+  const pointerId = gesture.pointerId;
+  gesture.dragging = false;
+  gesture.pointerId = null;
+  gesture.pointerType = null;
+  gesture.pendingSource = null;
+  gesture.sources = [];
+  gesture.pointer = null;
+  gesture.target = null;
+  clearHold(gesture);
+  gesture.consumedPointerId = pointerId;
 }
 
 export function applyHit(gesture, hit, owned) {

@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
-import { createPage } from '../game/page.js';
+import { createPage, SCENE_SHIELDS } from '../game/page.js';
+import { raiseShield } from '../game/rules/world.js';
 import { worldToCanvas, VIEW_WIDTH, VIEW_HEIGHT } from '../game/render.js';
+import { HOLD_TICKS, HOLD_SLOP } from '../game/gesture.js';
 
 class FakeStyle {
   constructor() {
@@ -242,6 +245,8 @@ function createHarness({
     return event;
   }
 
+  let fixedTime = null;
+
   return {
     page,
     document,
@@ -249,7 +254,9 @@ function createHarness({
     canvas,
     elements,
     click(buttonId) {
-      return send(elements[buttonId], 'click');
+      const event = send(elements[buttonId], 'click');
+      if (buttonId === 'play' || buttonId === 'play-again') fixedTime = null;
+      return event;
     },
     send,
     pointer(target, type, ...parts) {
@@ -280,6 +287,17 @@ function createHarness({
       for (let i = 0; i < count + 1; i += 1) {
         window.runFrame(frameTime);
         frameTime += 20;
+      }
+      return page.tick;
+    },
+    advanceFixedTicks(count = 1) {
+      if (fixedTime === null) {
+        fixedTime = 0;
+        window.runFrame(fixedTime);
+      }
+      for (let i = 0; i < count; i += 1) {
+        fixedTime += 1000 / 60 + 0.001;
+        window.runFrame(fixedTime);
       }
       return page.tick;
     },
@@ -770,4 +788,367 @@ test('window.fleets.advance keeps stepping flight after the match is won', () =>
   assert.equal(h.window.fleets.tick, 0);
   assert.equal(h.page.flight.tick, 20, 'flight keeps its own visual steps');
   assert.notEqual(JSON.stringify(h.page.flight.bodies), before);
+});
+
+function shieldTicksOf(h, planetId) {
+  const planet = h.page.state.planets.find((candidate) => candidate.id === planetId);
+  return planet ? planet.shieldTicks : 0;
+}
+
+function shieldChargesOf(h) {
+  return h.page.state.shieldBank[0].charges;
+}
+
+test('holding an owned planet for 30 ticks raises a shield and consumes the gesture', () => {
+  const h = createHarness();
+  h.click('play');
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0), { pointerType: 'mouse' });
+  assert.deepEqual(h.page.view.hold, { planetId: 0, progress: 0, canRaise: true });
+  assert.equal(h.page.dragging, true);
+  assert.equal(shieldTicksOf(h, 0), 0);
+
+  h.advanceFixedTicks(1);
+  assert.equal(h.page.tick, 1);
+  assert.ok(Math.abs(h.page.view.hold.progress - 1 / HOLD_TICKS) < 1e-9);
+
+  h.advanceFixedTicks(14);
+  assert.equal(h.page.tick, 15);
+  assert.equal(h.page.view.hold.progress, 0.5);
+  assert.equal(h.page.view.hold.canRaise, true);
+  assert.equal(shieldTicksOf(h, 0), 0);
+
+  h.advanceFixedTicks(14);
+  assert.equal(h.page.tick, 29);
+  assert.ok(Math.abs(h.page.view.hold.progress - 29 / HOLD_TICKS) < 1e-9);
+  assert.equal(shieldTicksOf(h, 0), 0);
+
+  h.advanceFixedTicks(1);
+  assert.equal(h.page.tick, 30);
+  assert.ok(shieldTicksOf(h, 0) > 0, 'the shield must be up at 30 ticks');
+  assert.equal(h.page.view.hold, null, 'the hold must clear when the shield rises');
+  assert.equal(h.page.dragging, false, 'the raising gesture must be consumed');
+  assert.equal(shieldChargesOf(h), 1, 'raising spends one charge');
+
+  h.pointer(h.window, 'pointermove', h.point(4), { pointerType: 'mouse' });
+  h.pointer(h.window, 'pointerup', h.point(4), { pointerType: 'mouse' });
+  h.advanceFixedTicks(1);
+  assert.deepEqual(playerLaunches(h.page.state), [], 'moving after a raise must not start a drag');
+
+  h.pointer(h.canvas, 'pointerdown', h.point(1), { pointerType: 'mouse' });
+  assert.equal(h.page.dragging, true, 'a fresh press must work after the raising finger lifts');
+  h.pointer(h.window, 'pointermove', h.point(4), { pointerType: 'mouse' });
+  h.pointer(h.window, 'pointerup', h.point(4), { pointerType: 'mouse' });
+  h.advanceFixedTicks(1);
+  assert.deepEqual(playerLaunches(h.page.state), [1]);
+});
+
+test('releasing early does nothing and clears the hold', () => {
+  const h = createHarness();
+  h.click('play');
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(HOLD_TICKS - 1);
+  assert.ok(h.page.view.hold);
+  assert.equal(shieldTicksOf(h, 0), 0);
+
+  h.pointer(h.window, 'pointerup', h.point(0));
+  assertCleared(h, 'early release');
+  assert.equal(h.page.view.hold, null);
+
+  h.advanceFixedTicks(5);
+  assert.equal(shieldTicksOf(h, 0), 0, 'an early release must not raise the shield');
+  assert.equal(shieldChargesOf(h), 2, 'an early release must not spend a charge');
+  assert.deepEqual(playerLaunches(h.page.state), []);
+});
+
+test('moving beyond slop starts the normal drag and sends ships', () => {
+  const h = createHarness();
+  h.click('play');
+  const planet = h.page.state.planets.find((candidate) => candidate.id === 0);
+  const center = worldToCanvas(h.page.state, planet.x, planet.y);
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(5);
+  assert.ok(h.page.view.hold);
+
+  h.pointer(h.window, 'pointermove', h.canvasPoint(center.x + HOLD_SLOP - 2, center.y));
+  assert.ok(h.page.view.hold, 'movement inside the slop keeps the hold');
+  assert.equal(h.page.dragging, true);
+
+  h.pointer(h.window, 'pointermove', h.canvasPoint(center.x + HOLD_SLOP + 4, center.y));
+  assert.equal(h.page.view.hold, null, 'movement beyond the slop cancels the hold');
+  h.pointer(h.window, 'pointermove', h.point(4));
+  h.pointer(h.window, 'pointerup', h.point(4));
+  h.advanceFixedTicks(1);
+
+  assert.equal(shieldTicksOf(h, 0), 0, 'moving must not raise a shield');
+  assert.deepEqual(playerLaunches(h.page.state), [0], 'moving must send ships as before');
+});
+
+test('holding with no charges or an already-shielded planet raises nothing and sends nothing', () => {
+  {
+    const h = createHarness();
+    h.click('play');
+    h.page.state.shieldBank[0].charges = 0;
+
+    h.pointer(h.canvas, 'pointerdown', h.point(0));
+    assert.equal(h.page.view.hold.canRaise, false);
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.equal(shieldTicksOf(h, 0), 0);
+    assert.equal(h.page.view.hold.progress, 1);
+    assert.equal(h.page.view.hold.canRaise, false);
+    assert.equal(h.page.dragging, true);
+
+    h.pointer(h.window, 'pointerup', h.point(0));
+    assertCleared(h, 'no-charge hold release');
+    assert.equal(h.page.view.hold, null);
+    h.advanceFixedTicks(1);
+    assert.deepEqual(playerLaunches(h.page.state), []);
+
+    h.pointer(h.canvas, 'pointerdown', h.point(0));
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.equal(h.page.view.hold.progress, 1);
+    h.pointer(h.window, 'pointermove', h.point(4));
+    h.pointer(h.window, 'pointerup', h.point(4));
+    h.advanceFixedTicks(1);
+    assert.deepEqual(playerLaunches(h.page.state), [0], 'a finished hold can still become a drag');
+  }
+
+  {
+    const h = createHarness();
+    h.click('play');
+    raiseShield(h.page.state, 0);
+    const before = shieldTicksOf(h, 0);
+    const chargesBefore = shieldChargesOf(h);
+    assert.ok(before > 0);
+
+    h.pointer(h.canvas, 'pointerdown', h.point(0));
+    assert.equal(h.page.view.hold.canRaise, false);
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.ok(shieldTicksOf(h, 0) < before, 'the shield must not be raised again');
+    assert.equal(shieldChargesOf(h), chargesBefore, 'no charge may be spent');
+    h.pointer(h.window, 'pointerup', h.point(0));
+    h.advanceFixedTicks(1);
+    assert.deepEqual(playerLaunches(h.page.state), []);
+  }
+});
+
+test('second finger, cancel, lost capture, blur and visibility cancel a hold without orders', () => {
+  const interrupts = [
+    [
+      'second finger',
+      (h) => {
+        h.pointer(h.canvas, 'pointerdown', h.point(4), { pointerId: 2, isPrimary: false });
+      },
+    ],
+    [
+      'pointercancel',
+      (h) => {
+        h.pointer(h.window, 'pointercancel', h.point(0), { pointerId: 1 });
+      },
+    ],
+    [
+      'lostpointercapture',
+      (h) => {
+        h.send(h.canvas, 'lostpointercapture', { pointerId: 1, pointerType: 'touch' });
+      },
+    ],
+    [
+      'blur',
+      (h) => {
+        h.send(h.window, 'blur');
+      },
+    ],
+    [
+      'visibilitychange',
+      (h) => {
+        h.document.hidden = true;
+        h.document.visibilityState = 'hidden';
+        h.send(h.document, 'visibilitychange');
+      },
+    ],
+  ];
+
+  for (const [name, interrupt] of interrupts) {
+    const h = createHarness();
+    h.click('play');
+    h.pointer(h.canvas, 'pointerdown', h.point(0), { pointerId: 1, isPrimary: true });
+    h.advanceFixedTicks(10);
+    assert.ok(h.page.view.hold && h.page.view.hold.progress > 0, `${name}: hold should progress`);
+
+    interrupt(h);
+    h.document.hidden = false;
+    h.document.visibilityState = 'visible';
+    assert.equal(h.page.view.hold, null, `${name}: hold must clear`);
+    assert.equal(h.page.dragging, false, `${name}: dragging must clear`);
+
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.equal(shieldTicksOf(h, 0), 0, `${name}: no shield may rise`);
+    assert.equal(shieldChargesOf(h), 2, `${name}: no charge may be spent`);
+    h.pointer(h.window, 'pointerup', h.point(0), { pointerId: 1, isPrimary: true });
+    h.advanceFixedTicks(1);
+    assert.deepEqual(playerLaunches(h.page.state), [], `${name}: no orders may be sent`);
+
+    h.pointer(h.canvas, 'pointerdown', h.point(1), { pointerId: 3, isPrimary: true });
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.ok(shieldTicksOf(h, 1) > 0, `${name}: a fresh press must work afterwards`);
+    h.pointer(h.window, 'pointerup', h.point(1), { pointerId: 3, isPrimary: true });
+  }
+});
+
+test('a match ending while holding cancels the hold with no shield or orders', () => {
+  const h = createHarness();
+  h.click('play');
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(HOLD_TICKS - 1);
+  assert.ok(h.page.view.hold);
+
+  for (const planet of h.page.state.planets) {
+    if (planet.owner === 1) planet.owner = null;
+  }
+  for (const fleet of h.page.state.fleets) {
+    if (fleet.owner === 1) fleet.count = 0;
+  }
+  h.advanceFixedTicks(1);
+
+  assert.equal(h.page.loopMode, null);
+  assert.equal(h.page.view.hold, null);
+  assert.equal(h.page.dragging, false);
+  assert.equal(shieldTicksOf(h, 0), 0);
+  assert.equal(shieldChargesOf(h), 2);
+  h.advanceFixedTicks(HOLD_TICKS);
+  assert.equal(shieldTicksOf(h, 0), 0);
+  assert.deepEqual(playerLaunches(h.page.state), []);
+
+  h.click('play-again');
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(HOLD_TICKS);
+  assert.ok(shieldTicksOf(h, 0) > 0, 'a fresh match must allow holding again');
+});
+
+test('mouse and touch both raise a shield, and right mouse does not start a hold', () => {
+  for (const pointerType of ['mouse', 'touch']) {
+    const h = createHarness();
+    h.click('play');
+    h.pointer(h.canvas, 'pointerdown', h.point(0), { pointerType });
+    h.advanceFixedTicks(HOLD_TICKS);
+    assert.ok(shieldTicksOf(h, 0) > 0, `${pointerType} hold must raise`);
+    assert.equal(h.page.view.hold, null);
+    assert.equal(shieldChargesOf(h), 1);
+    h.pointer(h.window, 'pointerup', h.point(0), { pointerType });
+    h.advanceFixedTicks(1);
+    assert.deepEqual(playerLaunches(h.page.state), []);
+  }
+
+  const h = createHarness();
+  h.click('play');
+  h.pointer(h.canvas, 'pointerdown', h.point(0), { pointerType: 'mouse', button: 2 });
+  h.advanceFixedTicks(HOLD_TICKS);
+  assert.equal(h.page.view.hold, null);
+  assert.equal(shieldTicksOf(h, 0), 0);
+});
+
+test('view.hold progress stays within 0..1 and clears on release, cancel, raise and drag start', () => {
+  const h = createHarness();
+  h.click('play');
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  assert.deepEqual(h.page.view.hold, { planetId: 0, progress: 0, canRaise: true });
+  for (let i = 1; i <= HOLD_TICKS - 1; i += 1) {
+    h.advanceFixedTicks(1);
+    const progress = h.page.view.hold.progress;
+    assert.ok(progress >= 0 && progress <= 1, `progress ${progress} must stay in 0..1`);
+    assert.ok(Math.abs(progress - i / HOLD_TICKS) < 1e-9);
+  }
+  h.pointer(h.window, 'pointerup', h.point(0));
+  assert.equal(h.page.view.hold, null);
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(5);
+  h.pointer(h.window, 'pointercancel', h.point(0));
+  assert.equal(h.page.view.hold, null);
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(5);
+  const planet = h.page.state.planets.find((candidate) => candidate.id === 0);
+  const center = worldToCanvas(h.page.state, planet.x, planet.y);
+  h.pointer(h.window, 'pointermove', h.canvasPoint(center.x + HOLD_SLOP + 3, center.y));
+  assert.equal(h.page.view.hold, null);
+  h.pointer(h.window, 'pointercancel', h.point(0));
+
+  h.pointer(h.canvas, 'pointerdown', h.point(0));
+  h.advanceFixedTicks(HOLD_TICKS);
+  assert.equal(h.page.view.hold, null);
+  assert.ok(shieldTicksOf(h, 0) > 0);
+});
+
+test('the start overlay wording explains how to raise a shield', () => {
+  const html = readFileSync(new URL('../game/index.html', import.meta.url), 'utf8');
+  const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  assert.ok(
+    text.includes('Drag from your planets to another planet to send ships.'),
+    'the start overlay must still explain dragging',
+  );
+  assert.ok(
+    text.includes('Press and hold one of your planets to raise a shield.'),
+    'the start overlay must explain holding to raise a shield',
+  );
+});
+
+test('the shield scene scripts its raise in step and demo mode, deterministically', () => {
+  const scenes = JSON.parse(readFileSync(new URL('../scenes.json', import.meta.url), 'utf8'));
+  const scene = scenes.find((candidate) => candidate.name === 'shield');
+  assert.ok(scene, 'scenes.json must list the shield scene');
+  const scripted = SCENE_SHIELDS.shield;
+  assert.ok(scripted, 'SCENE_SHIELDS must script the shield scene');
+  assert.ok(scene.ticks > scripted.raiseAtTick, 'scene tick must be after the raise');
+
+  const batched = createHarness({ search: '?scene=shield&seed=1&step=1' });
+  batched.window.fleets.advance(scene.ticks);
+  assert.equal(batched.page.tick, scene.ticks);
+  assert.ok(shieldTicksOf(batched, scripted.planet) > 0, 'shield must be up at the scene tick');
+
+  const split = createHarness({ search: '?scene=shield&seed=1&step=1' });
+  split.window.fleets.advance(scripted.raiseAtTick - 1);
+  assert.equal(shieldTicksOf(split, scripted.planet), 0, 'shield must wait for its tick');
+  split.window.fleets.advance(1);
+  assert.ok(shieldTicksOf(split, scripted.planet) > 0, 'shield must rise at its tick');
+  split.window.fleets.advance(scene.ticks - scripted.raiseAtTick);
+  assert.equal(split.window.fleets.tick, scene.ticks);
+  assert.equal(
+    JSON.stringify(split.page.state.planets),
+    JSON.stringify(batched.page.state.planets),
+    'the same scene tick must give the same planets',
+  );
+  assert.equal(
+    JSON.stringify(split.page.state.fleets),
+    JSON.stringify(batched.page.state.fleets),
+    'the same scene tick must give the same fleets',
+  );
+  assert.equal(
+    JSON.stringify(split.page.flight.bodies),
+    JSON.stringify(batched.page.flight.bodies),
+    'batched and split advances must match',
+  );
+  assert.equal(
+    JSON.stringify(split.page.flight.shots),
+    JSON.stringify(batched.page.flight.shots),
+  );
+  assert.equal(
+    JSON.stringify(split.page.flight.events),
+    JSON.stringify(batched.page.flight.events),
+  );
+
+  const demo = createHarness({ search: '?scene=shield&seed=1' });
+  assert.equal(demo.page.loopMode, 'demo');
+  const demoState = demo.page.state;
+  demoState.tick = scripted.raiseAtTick - 1;
+  const demoPlanet = demoState.planets.find((planet) => planet.id === scripted.planet);
+  demoPlanet.owner = 0;
+  demo.advanceFixedTicks(2);
+  assert.ok(
+    demoPlanet.shieldTicks > 0,
+    'the demo clock must raise the scripted shield too',
+  );
 });
