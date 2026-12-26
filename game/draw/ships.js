@@ -199,10 +199,13 @@ void main() {
       : 0.0;
     amount = body * (1.0 - 0.38 * p1) + core + rim;
   } else if (kind < 1.5) {
-    float across = abs(vP.y);
+    // Oriented streak. p2 > 0 tapers the tail (wakes); 0 keeps a bolt width.
+    float x = clamp(vP.x * 0.5 + 0.5, 0.0, 1.0);
+    float taper = mix(1.0, mix(0.20, 1.0, pow(x, 0.6)), clamp(p2, 0.0, 1.0));
+    float across = abs(vP.y) / max(taper, 0.02);
     float body = pow(max(0.0, 1.0 - across), 2.7) * 0.62;
     float core = exp(-across * across * 9.0) * 0.72;
-    float head = mix(1.0, clamp(vP.x * 0.5 + 0.5, 0.0, 1.0), clamp(p1, 0.0, 1.0));
+    float head = mix(1.0, x, clamp(p1, 0.0, 1.0));
     float edge = 1.0 - smoothstep(0.84, 1.0, abs(vP.x));
     amount = (body + core) * head * edge;
   } else if (kind < 2.5) {
@@ -834,6 +837,7 @@ export function createShips(gl) {
         const width = (1.9 + 1.5 * power) * scale;
         const alpha = (0.14 + 0.34 * power) * scale * flicker;
         const back = trailLen * 0.5;
+        const wakeCol = mixRgb(col, light, 0.3);
         writeFx(
           fxBack,
           nx - cs * back,
@@ -844,8 +848,8 @@ export function createShips(gl) {
           1,
           col,
           alpha * 0.55,
-          0.93,
-          0,
+          0.90,
+          1,
           occ,
         );
         writeFx(
@@ -856,10 +860,10 @@ export function createShips(gl) {
           width,
           body.heading,
           1,
-          e % 2 === 0 ? light : col,
+          wakeCol,
           alpha,
-          0.97,
-          0,
+          0.95,
+          1,
           occ,
         );
         const bloom = (2.6 + 2.2 * power) * scale;
@@ -891,15 +895,15 @@ export function createShips(gl) {
       const f = clamp((age + 1) / (SHOT_TRAVEL_TICKS + 1), 0, 1);
       const hx = origin.x + dx * f;
       const hy = origin.y + dy * f;
-      const backLen = Math.min(len * 0.75, 8 + 16 * f);
+      const backLen = Math.min(len * 0.8, 10 + 20 * f);
       const fade = age <= SHOT_TRAVEL_TICKS
         ? 1
         : Math.max(0, 1 - (age - SHOT_TRAVEL_TICKS) / (SHOT_TICKS - SHOT_TRAVEL_TICKS));
       writeFx(fxFront, hx - Math.cos(ang) * backLen * 0.5, hy - Math.sin(ang) * backLen * 0.5,
-        backLen * 0.5, 2.8, ang, 1, col, 0.55 * fade, 0.92, 0);
+        backLen * 0.5, 3.4, ang, 1, col, 0.68 * fade, 0.92, 0);
       writeFx(fxFront, hx - Math.cos(ang) * backLen * 0.5, hy - Math.sin(ang) * backLen * 0.5,
-        backLen * 0.5, 1.0, ang, 1, [1.0, 0.97, 0.88], 0.95 * fade, 0.96, 0);
-      writeFx(fxFront, hx, hy, 2.6, 2.6, 0, 0, [1.0, 0.95, 0.82], 0.78 * fade, 0.25, 0);
+        backLen * 0.5, 1.35, ang, 1, [1.0, 0.97, 0.88], 0.98 * fade, 0.96, 0);
+      writeFx(fxFront, hx, hy, 3.0, 3.0, 0, 0, [1.0, 0.95, 0.82], 0.85 * fade, 0.25, 0);
       if (age <= 2) {
         const mf = (1 - age / 3) * flashScale;
         const ms = 3.2 + 2.0 * (1 - age / 3);
@@ -912,11 +916,11 @@ export function createShips(gl) {
           1,
         );
         const ia = (1 - impact) * (1 - impact);
-        writeFx(fxFront, hit.x, hit.y, 3.2 + 6.2 * impact, 3.2 + 6.2 * impact, 0, 0,
-          [1.0, 0.86, 0.62], 0.85 * ia * flashScale, 0.3, 0);
-        writeFx(fxFront, hit.x, hit.y, 4.5 + 5.5 * impact, 1.1, ang, 1,
+        writeFx(fxFront, hit.x, hit.y, 3.4 + 6.8 * impact, 3.4 + 6.8 * impact, 0, 0,
+          [1.0, 0.86, 0.62], 0.90 * ia * flashScale, 0.3, 0);
+        writeFx(fxFront, hit.x, hit.y, 5.2 + 6.2 * impact, 1.25, ang, 1,
           [1.0, 0.95, 0.82], 0.70 * ia * flashScale, 0.5, 0);
-        writeFx(fxFront, hit.x, hit.y, 4.0 + 5.0 * impact, 1.0, ang + Math.PI / 2, 1,
+        writeFx(fxFront, hit.x, hit.y, 4.6 + 5.6 * impact, 1.15, ang + Math.PI / 2, 1,
           [1.0, 0.95, 0.82], 0.55 * ia * flashScale, 0.5, 0);
         const ringSize = (4.5 + 8.0 * impact) / 0.79;
         writeFx(fxFront, hit.x, hit.y, ringSize, ringSize, 0, 2, col, 0.30 * ia, 0.12, 0);
@@ -941,18 +945,18 @@ export function createShips(gl) {
       const light = ownerAccentLight(event.owner);
       const spin = hash(seed, 5) * TAU;
 
-      if (age < 9) {
-        const f = age / 9;
-        const size = (3.4 + 10.5 * Math.pow(f, 0.6)) * big;
+      if (age < 8) {
+        const f = age / 8;
+        const size = (3.2 + 9.5 * Math.pow(f, 0.6)) * big;
         writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          [1.0, 0.94, 0.80], 0.95 * flashScale * Math.pow(1 - f, 2.0), 0.22, 0);
+          [1.0, 0.94, 0.80], 0.95 * flashScale * Math.pow(1 - f, 2.1), 0.22, 0);
       }
       if (age < 16) {
         const f = age / 16;
         const size = (5 + 17 * Math.pow(f, 0.55)) * big;
-        const cc = mixRgb([1.0, 0.88, 0.62], col, 0.35 + 0.4 * f);
+        const cc = mixRgb([1.0, 0.88, 0.62], col, 0.5 + 0.4 * f);
         writeFx(fxFront, center.x, center.y, size, size, 0, 0,
-          cc, 0.52 * flashScale * Math.pow(1 - f, 1.5), 0.46, 0);
+          cc, 0.58 * flashScale * Math.pow(1 - f, 1.5), 0.46, 0);
       }
       for (let k = 0; k < 3; k += 1) {
         const delay = hash(seed, 23 + k) * 4;
@@ -960,7 +964,7 @@ export function createShips(gl) {
         const local = Math.min(1, (age - delay) / (DEATH_TICKS - delay));
         const a = spin + k * 2.0944 + (hash(seed, 11 + k) - 0.5) * 0.9;
         const drift = (2.0 + 6.5 * hash(seed, 17 + k)) * fSlow * big;
-        const size = (7.5 + 11.5 * Math.sqrt(local)) * big * (1 - 0.18 * k);
+        const size = (8.5 + 12.5 * Math.sqrt(local)) * big * (1 - 0.18 * k);
         const cc =
           k === 0
             ? mixRgb(light, col, 0.55)
@@ -969,12 +973,12 @@ export function createShips(gl) {
               : mixRgb(col, [1.0, 0.42, 0.14], 0.5);
         writeFx(fxFront, center.x + Math.cos(a) * drift, center.y + Math.sin(a) * drift,
           size, size, 0, 0, cc,
-          (0.34 - 0.06 * k) * Math.pow(1 - local, 1.35) * (k === 0 ? flashScale : 1),
+          (0.42 - 0.07 * k) * Math.pow(1 - local, 1.35) * (k === 0 ? flashScale : 1),
           0.48, 0);
       }
-      const ringR = (5 + 34 * Math.sqrt(fSlow) * big) / 0.79;
+      const ringR = (4.5 + 30 * Math.sqrt(fSlow) * big) / 0.79;
       writeFx(fxFront, center.x, center.y, ringR, ringR, 0, 2,
-        age < 16 ? [1.0, 0.86, 0.62] : col, 0.42 * fade, 0.050, 0);
+        age < 8 ? [1.0, 0.86, 0.62] : light, 0.38 * fade, 0.050, 0);
       const sparks = 8 + Math.floor(hash(seed, 31) * 5);
       for (let k = 0; k < sparks; k += 1) {
         const a = hash(seed, 40 + k * 3) * TAU;
@@ -985,8 +989,8 @@ export function createShips(gl) {
         const len = (4 + 8 * (1 - fSlow)) * big;
         writeFx(fxFront, cx - Math.cos(a) * len, cy - Math.sin(a) * len,
           len, 2.4, a, 3,
-          k % 3 === 0 ? [1.0, 0.90, 0.66] : col,
-          0.62 * Math.max(0, 1 - age / 38) * (k % 3 === 0 ? flashScale : 1),
+          k % 4 === 0 ? [1.0, 0.90, 0.66] : (k % 2 === 0 ? light : col),
+          0.62 * Math.max(0, 1 - age / 38) * (k % 4 === 0 ? flashScale : 1),
           0.6, 0.4);
       }
       const smokeDir = hash(seed, 91) * TAU;
@@ -994,9 +998,9 @@ export function createShips(gl) {
         if (age < 8 + k * 4) continue;
         const a = smokeDir + k * 1.7;
         const rr = (3 + age * 0.28) * (0.6 + hash(seed, 95 + k) * 0.7);
-        const size = (9 + fSlow * 15) * big;
+        const size = (10 + fSlow * 17) * big;
         writeFx(fxFront, center.x + Math.cos(a) * rr, center.y + Math.sin(a) * rr,
-          size, size, 0, 0, [0.24, 0.28, 0.42], 0.09 * fade, 0.86, 0);
+          size, size, 0, 0, [0.30, 0.34, 0.48], 0.13 * fade, 0.86, 0);
       }
     }
 
@@ -1021,7 +1025,7 @@ export function createShips(gl) {
         const cx = center.x + Math.cos(a0) * dist;
         const cy = center.y + Math.sin(a0) * dist;
         const ang = a0 + spin * (0.45 + progress * 1.1) * (0.7 + hash(seed, 15 + k * 7) * 0.6);
-        const len = (2.4 + hash(seed, 17 + k * 7) * 2.2) * (1 - 0.3 * progress) * scale;
+        const len = (2.6 + hash(seed, 17 + k * 7) * 2.4) * (1 - 0.3 * progress) * scale;
         const wid = len * (0.45 + hash(seed, 19 + k * 7) * 0.35);
         const cc =
           progress < 0.3
@@ -1034,7 +1038,7 @@ export function createShips(gl) {
       }
       const smokeSize = (6 + progress * 13) * scale;
       writeFx(fxFront, center.x, center.y, smokeSize, smokeSize, 0, 0,
-        [0.24, 0.28, 0.42], 0.09 * fade, 0.86, 0);
+        [0.30, 0.34, 0.48], 0.12 * fade, 0.86, 0);
     }
 
     // A small flare where a new ship rises, and a soft ring when a fleet leaves.
