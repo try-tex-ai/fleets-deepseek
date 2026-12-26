@@ -124,7 +124,14 @@ const PLANET_BADGE = { height: 26, size: 16, paddingX: 5, gap: 0.1 };
 const ATTACK_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const FLEET_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
 const SEND_BADGE = { height: 28, size: 17, paddingX: 5.5, gap: 0.1 };
-const SHIELD_BADGE = { height: 26, size: 15, paddingX: 4.5, gap: 0.1 };
+const SHIELD_CLOCK = {
+  height: 22,
+  size: 13.5,
+  paddingX: 5.5,
+  gap: 0.12,
+  iconRadius: 5.6,
+  iconGap: 4.6,
+};
 const SHIELD_HUD = {
   height: 26,
   pip: 7.2,
@@ -140,6 +147,7 @@ const SHIELD_RIM = '#6fdcff';
 const SHIELD_GLOW = '#2b9fe0';
 const SHIELD_REFUSE = '#ff7a5c';
 const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+const SHIELD_CLOCK_FILL = 'rgba(4, 18, 30, 0.95)';
 const SHIELD_HIT_PERIOD = 10;
 const SHIELD_HIT_PHASE = 4;
 const DRAG_GOLD = '#ffcc55';
@@ -348,6 +356,45 @@ function shieldHitState(state, planetId, tick, reducedMotion) {
   return { active: true, strength, live };
 }
 
+function pointRectDistance(px, py, rect) {
+  const nx = clamp(px, rect.minX, rect.maxX);
+  const ny = clamp(py, rect.minY, rect.maxY);
+  return Math.hypot(px - nx, py - ny);
+}
+
+function clearShieldHitBearing(
+  placements,
+  cx,
+  cy,
+  radius,
+  baseBearing,
+  ringScale,
+) {
+  const reach = 18 * ringScale;
+  const blockers = [];
+  if (Array.isArray(placements)) {
+    for (const placement of placements) {
+      if (placement && placement.rect) blockers.push(placement.rect);
+    }
+  }
+  const directions = 16;
+  for (let i = 0; i < directions; i += 1) {
+    const turn = i === 0 ? 0 : (i % 2 === 1 ? 1 : -1) * Math.ceil(i / 2);
+    const angle = baseBearing + (turn * TAU) / directions;
+    const px = cx + Math.cos(angle) * radius;
+    const py = cy + Math.sin(angle) * radius;
+    let clear = true;
+    for (const rect of blockers) {
+      if (pointRectDistance(px, py, rect) < reach) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return angle;
+  }
+  return baseBearing;
+}
+
 function boardScale(state) {
   const board = state && state.board ? state.board : null;
   const width =
@@ -455,6 +502,33 @@ function badgeMetrics(text, spec, labelScale, kind = 'planet') {
     chevrons,
     pip,
     halfDiagonal,
+  };
+}
+
+function shieldClockMetrics(text, labelScale) {
+  const size = SHIELD_CLOCK.size * labelScale;
+  const height = SHIELD_CLOCK.height * labelScale;
+  const paddingX = SHIELD_CLOCK.paddingX * labelScale;
+  const iconRadius = SHIELD_CLOCK.iconRadius * labelScale;
+  const iconGap = SHIELD_CLOCK.iconGap * labelScale;
+  const textWidth = glyphWidth(text, size, SHIELD_CLOCK.gap);
+  const width = paddingX * 2 + iconRadius * 2 + iconGap + textWidth;
+  return {
+    size,
+    height,
+    paddingX,
+    width,
+    iconRadius,
+    iconGap,
+    textWidth,
+    markerRadius: 0,
+    markerGap: 0,
+    tagPoint: 0,
+    threatIcon: 0,
+    threatGap: 0,
+    chevrons: 0,
+    pip: 0,
+    halfDiagonal: Math.hypot(width / 2, height / 2),
   };
 }
 
@@ -1757,6 +1831,8 @@ function computeLayout({
     });
   }
 
+  const ringScale = shieldRingScale(scale);
+
   for (const info of viewPlanets.list) {
     if (!anchorAllowed(info.center, 8 * scale)) continue;
     const list = attackers.get(info.id) || [];
@@ -1765,7 +1841,14 @@ function computeLayout({
       const metrics = badgeMetrics(text, ATTACK_BADGE, scale, 'attack');
       const baseAngle = -Math.PI / 2;
       const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-      const baseClear = info.clearRadius + 4 * scale + metrics.pip;
+      const barrier =
+        shieldTicksOf(info.planet) > 0
+          ? Math.max(
+              info.clearRadius,
+              shieldRadiusFor(info.extent, ringScale, zoom),
+            )
+          : info.clearRadius;
+      const baseClear = barrier + 4 * scale + metrics.pip;
       const baseDistance = baseClear + support;
       labels.push({
         target: 'attack',
@@ -1795,30 +1878,34 @@ function computeLayout({
     }
   }
 
-  // Raised shields wear a seconds readout badge on the bubble's rim, placed
-  // after count and attack badges so it never covers them.
+  // Raised shields wear a ring-attached seconds capsule on the bubble, placed
+  // after count and attack badges so it never covers them. Attack badges
+  // clear the bubble (above) and the capsule joins the rim at a free bearing,
+  // so a contested world never piles both onto the same rim.
   for (const info of viewPlanets.list) {
     if (!anchorAllowed(info.center, 8 * scale)) continue;
     const planet = info.planet;
     const shieldTicks = shieldTicksOf(planet);
     if (!(shieldTicks > 0)) continue;
     const text = `${shieldSecondsOf(planet)}S`;
-    const metrics = badgeMetrics(text, SHIELD_BADGE, scale, 'shield');
-    const ringScale = shieldRingScale(scale);
-    const baseAngle = 0;
+    const metrics = shieldClockMetrics(text, scale);
+    const bubbleRadius = shieldRadiusFor(info.extent, ringScale, zoom);
+    const baseAngle = Math.PI / 4;
     const support = supportAtAngle(metrics.width / 2, metrics.height / 2, baseAngle);
-    const baseClear =
-      shieldRadiusFor(info.extent, ringScale, zoom) + 4 * scale;
+    const baseClear = bubbleRadius + 6 * scale;
     const baseDistance = baseClear + support;
     labels.push({
       target: 'shield',
       kind: 'shield',
+      attached: true,
+      clock: true,
       planetId: planet.id,
       owner: 0,
-      shape: 'circle',
       accent: SHIELD_RIM,
       text,
       shieldTicks,
+      ratio: shieldRatioOf(planet),
+      bubbleRadius,
       ...metrics,
       labelScale: scale,
       anchor: info.center,
@@ -1829,7 +1916,7 @@ function computeLayout({
       baseAngle,
       baseDistance,
       baseClear,
-      clearRadius: info.clearRadius,
+      clearRadius: bubbleRadius,
       ownPlanetId: planet.id,
     });
   }
@@ -1925,7 +2012,18 @@ function computeLayout({
     if (item.target === 'planet') planetsOut.set(item.planetId, item);
     else if (item.target === 'attack') {
       attacksOut.set(`${item.planetId}:${item.owner}`, item);
-    } else if (item.target === 'shield') shieldsOut.set(item.planetId, item);
+    } else if (item.target === 'shield') {
+      const anchorAngle = Math.atan2(
+        item.y - item.anchor.y,
+        item.x - item.anchor.x,
+      );
+      item.anchorAngle = anchorAngle;
+      item.rimPoint = {
+        x: item.anchor.x + Math.cos(anchorAngle) * item.bubbleRadius,
+        y: item.anchor.y + Math.sin(anchorAngle) * item.bubbleRadius,
+      };
+      shieldsOut.set(item.planetId, item);
+    }
   }
   for (const item of fleetPlacements) {
     fleetsOut.set(item.fleetId, item);
@@ -2048,35 +2146,6 @@ function drawOwnerRing(ctx, owner, x, y, radius, ringScale) {
   ctx.restore();
 }
 
-function drawShieldMarker(ctx, x, y, radius) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 1.06, 0, TAU);
-  ctx.fillStyle = 'rgba(3, 9, 18, 0.94)';
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.9, 0, TAU);
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = Math.max(1.7, radius * 0.5);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.9, 0, TAU);
-  ctx.strokeStyle = SHIELD_RIM;
-  ctx.lineWidth = Math.max(1.2, radius * 0.32);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.42, 0, TAU);
-  ctx.strokeStyle = SHIELD_CORE;
-  ctx.lineWidth = Math.max(0.9, radius * 0.22);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.17, 0, TAU);
-  ctx.fillStyle = SHIELD_CORE;
-  ctx.fill();
-  ctx.restore();
-}
-
 function drawShieldPip(ctx, slot) {
   const { x, y, r } = slot;
   ctx.beginPath();
@@ -2174,6 +2243,7 @@ function drawRaisedShield(
   reducedMotion,
   shieldTicks,
   hit,
+  hitBearing,
 ) {
   const radius = shieldRadiusFor(info.extent, ringScale);
   const ratio = clamp(shieldTicks / SHIELD_TICKS, 0, 1);
@@ -2183,7 +2253,11 @@ function drawRaisedShield(
     SHIELD_HIT_PERIOD;
   const pulse =
     hit.live && !reducedMotion ? hit.strength * (1 - beat) * (1 - beat) : 0;
-  const steadyHit = reducedMotion && hit.active ? 0.35 : 0;
+  const steadyHit = reducedMotion && hit.active ? 0.5 : 0;
+  const bearing = Number.isFinite(hitBearing)
+    ? hitBearing
+    : -Math.PI / 2 + ((planet.id * 1.7) % TAU);
+  const innerRadius = Math.max(1, radius - 4.4 * ringScale);
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -2193,23 +2267,23 @@ function drawRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, TAU);
   ctx.fillStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.045 + 0.05 * pulse + 0.02 * steadyHit;
+  ctx.globalAlpha = 0.05 + 0.22 * pulse + 0.06 * steadyHit;
   ctx.fill();
 
-  // Soft halo outside the rim.
+  // Soft halo outside the rim, swelling with every paced hit.
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, TAU);
   ctx.strokeStyle = SHIELD_GLOW;
-  ctx.globalAlpha = 0.2 + 0.34 * pulse + 0.1 * steadyHit;
-  ctx.lineWidth = 12 * ringScale;
+  ctx.globalAlpha = 0.22 + 0.55 * pulse + 0.26 * steadyHit;
+  ctx.lineWidth = (12 + 8 * pulse + 4 * steadyHit) * ringScale;
   ctx.stroke();
 
   // Wide translucent band, then a dark separator and the quiet rim.
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, TAU);
   ctx.strokeStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.28 + 0.3 * pulse;
-  ctx.lineWidth = 6.2 * ringScale;
+  ctx.globalAlpha = 0.28 + 0.42 * pulse;
+  ctx.lineWidth = (6.2 + 3.2 * pulse) * ringScale;
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, TAU);
@@ -2220,15 +2294,32 @@ function drawRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, TAU);
   ctx.strokeStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.42 + 0.25 * pulse + steadyHit;
-  ctx.lineWidth = 1.5 * ringScale;
+  ctx.globalAlpha = 0.44 + 0.52 * pulse + 0.5 * steadyHit;
+  ctx.lineWidth = (1.5 + 1.1 * pulse) * ringScale;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(x, y, Math.max(1, radius - 5.2 * ringScale), 0, TAU);
+  ctx.arc(x, y, innerRadius, 0, TAU);
   ctx.strokeStyle = SHIELD_CORE;
-  ctx.globalAlpha = 0.2 + 0.18 * pulse + 0.12 * steadyHit;
-  ctx.lineWidth = 1.05 * ringScale;
+  ctx.globalAlpha = 0.22 + 0.38 * pulse + 0.18 * steadyHit;
+  ctx.lineWidth = (1.05 + 0.85 * pulse) * ringScale;
   ctx.stroke();
+
+  // Whole-bubble throb: the inner pressure shell flashes all the way round,
+  // so an absorbed hit is felt across the shield, not only at one rim point.
+  if (pulse > 0.008) {
+    ctx.beginPath();
+    ctx.arc(x, y, innerRadius, 0, TAU);
+    ctx.strokeStyle = SHIELD_GLOW;
+    ctx.globalAlpha = 0.34 * pulse;
+    ctx.lineWidth = (8 + 4 * pulse) * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, innerRadius, 0, TAU);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.78 * pulse;
+    ctx.lineWidth = (2.2 + 1.2 * pulse) * ringScale;
+    ctx.stroke();
+  }
 
   // Sun-side specular arc, so the bubble sits under the map's one sun.
   const sunBearing = -2.31;
@@ -2241,7 +2332,7 @@ function drawRaisedShield(
     sunBearing + 0.42,
   );
   ctx.strokeStyle = SHIELD_CORE;
-  ctx.globalAlpha = 0.5 + 0.25 * pulse;
+  ctx.globalAlpha = 0.5 + 0.35 * pulse;
   ctx.lineWidth = 2.4 * ringScale;
   ctx.stroke();
 
@@ -2251,7 +2342,7 @@ function drawRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, radius, start, end);
   ctx.strokeStyle = SHIELD_GLOW;
-  ctx.globalAlpha = 0.62;
+  ctx.globalAlpha = 0.62 + 0.2 * pulse;
   ctx.lineWidth = 9.5 * ringScale;
   ctx.stroke();
   ctx.beginPath();
@@ -2274,38 +2365,34 @@ function drawRaisedShield(
   ctx.fill();
 
   if (pulse > 0.008) {
-    // One expanding ripple, one bright impact arc and a crisp cross of
-    // sparks per paced beat, so hits read as impacts rather than a wash.
-    const rippleRadius = radius + (2 + beat * 12) * ringScale;
+    // One paced shock ripple, one bright impact arc and a crisp star spark
+    // per beat. The spark sits at a bearing clear of every badge.
+    const rippleRadius = radius + (3 + beat * 15) * ringScale;
     ctx.beginPath();
     ctx.arc(x, y, rippleRadius, 0, TAU);
     ctx.strokeStyle = SHIELD_CORE;
-    ctx.globalAlpha = 0.86 * pulse;
-    ctx.lineWidth = (3.4 - 1.6 * beat) * ringScale;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.lineWidth = (4.4 - 1.8 * beat) * ringScale;
     ctx.stroke();
-    const pulseIndex = Math.floor(
-      (displayTick + planet.id * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
-    );
-    const bearing = -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
     const half = 0.38 + 0.26 * (1 - beat);
     ctx.beginPath();
     ctx.arc(x, y, radius, bearing - half, bearing + half);
     ctx.strokeStyle = SHIELD_RIM;
-    ctx.globalAlpha = 0.6 * pulse;
-    ctx.lineWidth = 13 * ringScale;
+    ctx.globalAlpha = 0.72 * pulse;
+    ctx.lineWidth = (16 - 3 * beat) * ringScale;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(x, y, radius, bearing - half * 0.85, bearing + half * 0.85);
     ctx.strokeStyle = '#ffffff';
     ctx.globalAlpha = 0.98 * pulse;
-    ctx.lineWidth = (5.2 - 1.6 * beat) * ringScale;
+    ctx.lineWidth = (7 - 2 * beat) * ringScale;
     ctx.stroke();
     const ix = x + Math.cos(bearing) * radius;
     const iy = y + Math.sin(bearing) * radius;
     const nx = -Math.sin(bearing);
     const ny = Math.cos(bearing);
-    const reach = (5 + beat * 6) * ringScale;
-    const spur = (5.5 - 2.5 * beat) * ringScale;
+    const reach = (8 + beat * 8) * ringScale;
+    const spur = (8.5 - 3 * beat) * ringScale;
     const ax = Math.cos(bearing);
     const ay = Math.sin(bearing);
     ctx.beginPath();
@@ -2314,8 +2401,8 @@ function drawRaisedShield(
     ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
     ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
     ctx.strokeStyle = OUTLINE;
-    ctx.globalAlpha = 0.85 * pulse;
-    ctx.lineWidth = 4.4 * ringScale;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.lineWidth = 5.4 * ringScale;
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
@@ -2323,18 +2410,44 @@ function drawRaisedShield(
     ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
     ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
     ctx.strokeStyle = '#ffffff';
-    ctx.globalAlpha = 0.95 * pulse;
-    ctx.lineWidth = 2.2 * ringScale;
+    ctx.globalAlpha = 0.98 * pulse;
+    ctx.lineWidth = 3 * ringScale;
     ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 5.2 * ringScale, 0, TAU);
+    ctx.fillStyle = OUTLINE;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 3.7 * ringScale, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = Math.min(1, 0.6 + 0.4 * pulse);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 2 * ringScale, 0, TAU);
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 1;
+    ctx.fill();
   } else if (steadyHit > 0) {
-    // Reduced motion: one fixed, still flare with no flicker.
-    const bearing = -Math.PI / 2 + ((planet.id * 1.7) % TAU);
+    // Reduced motion: one fixed, steady flare with no flicker or ripple.
+    const ix = x + Math.cos(bearing) * radius;
+    const iy = y + Math.sin(bearing) * radius;
     ctx.beginPath();
     ctx.arc(x, y, radius, bearing - 0.42, bearing + 0.42);
     ctx.strokeStyle = SHIELD_CORE;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = 3.6 * ringScale;
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = 4.8 * ringScale;
     ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 4.2 * ringScale, 0, TAU);
+    ctx.fillStyle = OUTLINE;
+    ctx.globalAlpha = 0.8;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 2.6 * ringScale, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.85;
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -2600,6 +2713,31 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
 
     const shieldTicks = shieldTicksOf(planet);
     if (shieldTicks > 0) {
+      const hit = shieldHitState(state, planet.id, tick, reducedMotion);
+      let hitBearing = null;
+      if (hit.active) {
+        const displayTick = Number.isFinite(Number(tick)) ? Number(tick) : 0;
+        const pulseIndex = Math.floor(
+          (displayTick + planet.id * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
+        );
+        const baseBearing = reducedMotion
+          ? -Math.PI / 2 + ((planet.id * 1.7) % TAU)
+          : -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
+        const viewInfo = layout.viewPlanets.byId.get(planet.id);
+        const spaceCenter = viewInfo ? viewInfo.center : { x, y };
+        const spaceZoom =
+          viewInfo && info.extent > 1e-6
+            ? viewInfo.extent / info.extent
+            : 1;
+        hitBearing = clearShieldHitBearing(
+          layout.placements,
+          spaceCenter.x,
+          spaceCenter.y,
+          shieldRadiusFor(info.extent, ringScale) * spaceZoom,
+          baseBearing,
+          ringScale * spaceZoom,
+        );
+      }
       drawRaisedShield(
         ctx,
         x,
@@ -2610,7 +2748,8 @@ function drawPlanetMarks(ctx, state, layout, tick, reducedMotion) {
         tick,
         reducedMotion,
         shieldTicks,
-        shieldHitState(state, planet.id, tick, reducedMotion),
+        hit,
+        hitBearing,
       );
     }
   }
@@ -2678,7 +2817,128 @@ function drawConnectors(ctx, placements) {
   }
 }
 
+function drawShieldClock(ctx, badge) {
+  const { x, y, width, height, size, paddingX, iconRadius, iconGap } = badge;
+  const ls = badge.labelScale || 1;
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const x0 = x - halfW;
+  const y0 = y - halfH;
+  const anchor = badge.anchor || { x, y };
+  const dx = x - anchor.x;
+  const dy = y - anchor.y;
+  const len = Math.hypot(dx, dy);
+  const ux = len > 1e-6 ? dx / len : 1;
+  const uy = len > 1e-6 ? dy / len : 0;
+  const bubbleRadius = Number.isFinite(badge.bubbleRadius)
+    ? badge.bubbleRadius
+    : Math.max(0, len - halfW);
+  const rimX = anchor.x + ux * bubbleRadius;
+  const rimY = anchor.y + uy * bubbleRadius;
+  const support = supportAtAngle(halfW, halfH, Math.atan2(uy, ux));
+  const edgeX = x - ux * support;
+  const edgeY = y - uy * support;
+  const ratio = clamp(Number(badge.ratio) || 0, 0, 1);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // A stem joins the capsule to the bubble rim, so the readout is part of
+  // the shield and not a fleet-style count pill.
+  ctx.beginPath();
+  ctx.moveTo(rimX, rimY);
+  ctx.lineTo(edgeX, edgeY);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 4.4 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(rimX, rimY);
+  ctx.lineTo(edgeX, edgeY);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.94;
+  ctx.lineWidth = 2 * ls;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(rimX, rimY, 4.2 * ls, 0, TAU);
+  ctx.fillStyle = OUTLINE;
+  ctx.globalAlpha = 0.92;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(rimX, rimY, 2.8 * ls, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  roundRect(ctx, x0, y0, width, height, halfH);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.76;
+  ctx.lineWidth = 3 * ls;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = SHIELD_CLOCK_FILL;
+  ctx.fill();
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.92;
+  ctx.lineWidth = Math.max(1.05, 1.25 * ls);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // A tiny clock face shows the same remaining time as the rim arc.
+  const iconX = x0 + paddingX + iconRadius;
+  const iconY = y;
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, iconRadius, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = 1.5 * ls;
+  ctx.stroke();
+  const start = -Math.PI / 2;
+  const end = start + TAU * ratio;
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, iconRadius, start, end);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 2.1 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(iconX, iconY);
+  ctx.lineTo(
+    iconX + Math.cos(end) * iconRadius * 0.62,
+    iconY + Math.sin(end) * iconRadius * 0.62,
+  );
+  ctx.moveTo(iconX - iconRadius * 0.4, iconY);
+  ctx.lineTo(iconX + iconRadius * 0.4, iconY);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.86;
+  ctx.lineWidth = 1.25 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, 1.6 * ls, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  const textX = iconX + iconRadius + iconGap;
+  vectorText(ctx, badge.text, textX, y - size / 2, size, {
+    color: SHIELD_CORE,
+    align: 'left',
+    weight: 0.18,
+    gap: 0.12,
+    outline: Math.max(1.5, size * 0.11),
+    under: Math.max(0.4, size * 0.03),
+    underColor: SHIELD_RIM,
+  });
+  ctx.restore();
+}
+
 function drawBadge(ctx, badge) {
+  if (badge.kind === 'shield') {
+    drawShieldClock(ctx, badge);
+    return;
+  }
   const { x, y, width, height, size, paddingX, markerRadius, markerGap } = badge;
   const kind = badge.kind || 'planet';
   const ls = badge.labelScale || 1;
@@ -2689,7 +2949,6 @@ function drawBadge(ctx, badge) {
   const attack = kind === 'attack';
   const hostileFleet = kind === 'hostile-fleet';
   const send = kind === 'send';
-  const shield = kind === 'shield';
   const width50 = width / 2;
   const height50 = height / 2;
   const x0 = x - width50;
@@ -2725,9 +2984,7 @@ function drawBadge(ctx, badge) {
 
   ctx.fillStyle = send
     ? 'rgba(3, 7, 16, 0.96)'
-    : shield
-      ? 'rgba(4, 18, 30, 0.93)'
-      : BADGE_FILL;
+    : BADGE_FILL;
   ctx.fill();
   if (attack || hostileFleet) {
     ctx.save();
@@ -2735,34 +2992,25 @@ function drawBadge(ctx, badge) {
     ctx.fillStyle = accent;
     ctx.fill();
     ctx.restore();
-  } else if (shield) {
-    ctx.save();
-    ctx.globalAlpha = 0.2;
-    ctx.fillStyle = accent;
-    ctx.fill();
-    ctx.restore();
   }
 
   ctx.strokeStyle = send ? SOURCE_HIGHLIGHT : accent;
-  ctx.globalAlpha = send ? 0.95 : attack || shield ? 0.92 : 0.78;
+  ctx.globalAlpha = send ? 0.95 : attack ? 0.92 : 0.78;
   ctx.lineWidth = Math.max(1.0, (send ? 1.7 : 1.1) * ls);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
   const markerX = x0 + tagPoint + paddingX + markerRadius;
-  if (shield) drawShieldMarker(ctx, markerX, y, markerRadius);
-  else drawShapeMarker(ctx, owner, markerX, y, markerRadius);
+  drawShapeMarker(ctx, owner, markerX, y, markerRadius);
 
   const textX = markerX + markerRadius + markerGap;
   vectorText(ctx, badge.text, textX, y - size / 2, size, {
     color:
       attack
         ? ownerLight(badge.owner)
-        : shield
-          ? SHIELD_CORE
-          : owner === null
-            ? '#dbe4f0'
-            : TEXT,
+        : owner === null
+          ? '#dbe4f0'
+          : TEXT,
     align: 'left',
     weight: 0.18,
     gap: 0.12,

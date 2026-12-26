@@ -347,6 +347,12 @@ function shapesOverlap(a, b) {
   return a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
 }
 
+function pointToShapeGap(px, py, shape) {
+  const nx = Math.max(shape.minX, Math.min(px, shape.maxX));
+  const ny = Math.max(shape.minY, Math.min(py, shape.maxY));
+  return Math.hypot(px - nx, py - ny);
+}
+
 function describeShape(shape) {
   return `x ${shape.minX.toFixed(1)}-${shape.maxX.toFixed(1)}, y ${shape.minY.toFixed(1)}-${shape.maxY.toFixed(1)}`;
 }
@@ -1274,8 +1280,10 @@ test('reduced motion skips the simple-look flash rings', () => {
 
 const SHIELD_RIM = '#63ccff';
 const SHIELD_CORE = '#e6faff';
+const SHIELD_GLOW = '#2b9fe0';
 const SHIELD_REFUSE = '#ff7a5c';
 const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+const SHIELD_CLOCK_FILL = 'rgba(4, 18, 30, 0.95)';
 
 function shieldScene(ticks = 2490) {
   const state = createMatch({ seed: 1 });
@@ -1303,6 +1311,7 @@ function strokeRecords(calls) {
   const out = [];
   let strokeStyle = '';
   let lineWidth = 1;
+  let globalAlpha = 1;
   let lastArc = null;
   let lastMove = null;
   let segments = [];
@@ -1311,6 +1320,8 @@ function strokeRecords(calls) {
       strokeStyle = call.slice(call.indexOf('(') + 1, -1);
     } else if (call.startsWith('set lineWidth(')) {
       lineWidth = Number(call.slice(call.indexOf('(') + 1, -1));
+    } else if (call.startsWith('set globalAlpha(')) {
+      globalAlpha = Number(call.slice(call.indexOf('(') + 1, -1));
     } else if (call.startsWith('arc(')) {
       const [x, y, r, start, end] = call
         .slice(call.indexOf('(') + 1, -1)
@@ -1337,9 +1348,9 @@ function strokeRecords(calls) {
       lastMove = null;
       segments = [];
     } else if (call === 'stroke()') {
-      if (lastArc) out.push({ ...lastArc, strokeStyle, lineWidth });
+      if (lastArc) out.push({ ...lastArc, strokeStyle, lineWidth, globalAlpha });
       for (const segment of segments) {
-        out.push({ ...segment, strokeStyle, lineWidth });
+        out.push({ ...segment, strokeStyle, lineWidth, globalAlpha });
       }
       lastArc = null;
       segments = [];
@@ -1418,43 +1429,211 @@ test('simple fallback draws a raised shield, its seconds readout and paced hit r
   draw(again, state, { labelScale: 1 });
   assert.deepEqual(again.calls, ctx.calls, 'the simple shield draw is deterministic');
 
+  const quietState = structuredClone(state);
+  quietState.events = quietState.events.filter(
+    (event) => event.type !== 'shieldHit',
+  );
+  const quietCtx = new FakeContext2D();
+  draw(quietCtx, quietState, { labelScale: 1 });
+  const quietStrokes = strokeRecords(quietCtx.calls);
+  const ringStrokes = (records, style) =>
+    records.filter(
+      (stroke) =>
+        stroke.kind === 'arc' &&
+        Math.abs(stroke.x - shield.center.x) < 0.01 &&
+        Math.abs(stroke.y - shield.center.y) < 0.01 &&
+        Math.abs(stroke.r - shield.radius) < 0.01 &&
+        stroke.strokeStyle === style,
+    );
+  const hitHalo = ringStrokes(strokes, SHIELD_GLOW)[0];
+  const quietHalo = ringStrokes(quietStrokes, SHIELD_GLOW)[0];
+  assert.ok(hitHalo && quietHalo);
+  assert.ok(
+    hitHalo.lineWidth > quietHalo.lineWidth * 1.5,
+    'the simple shield halo swells on a hit',
+  );
+  assert.ok(
+    hitHalo.globalAlpha > quietHalo.globalAlpha + 0.25,
+    'the simple shield halo brightens on a hit',
+  );
+  const innerRadius = shield.radius - 4.4 * shield.ringScale;
+  const innerFlash = (records) =>
+    records.filter(
+      (stroke) =>
+        stroke.kind === 'arc' &&
+        Math.abs(stroke.x - shield.center.x) < 0.01 &&
+        Math.abs(stroke.y - shield.center.y) < 0.01 &&
+        Math.abs(stroke.r - innerRadius) < 0.01 &&
+        stroke.strokeStyle === SHIELD_CORE &&
+        Math.abs(stroke.start) < 1e-6 &&
+        Math.abs(stroke.end - Math.PI * 2) < 1e-4 &&
+        stroke.globalAlpha > 0.5,
+    );
+  assert.ok(
+    innerFlash(strokes).length >= 1,
+    'a hit flashes the whole inner shell of the simple bubble',
+  );
+  assert.equal(
+    innerFlash(quietStrokes).length,
+    0,
+    'no whole-bubble flash draws without a hit',
+  );
+
+  const sparkArc = strokes.find(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shield.center.x) < 0.01 &&
+      Math.abs(stroke.y - shield.center.y) < 0.01 &&
+      Math.abs(stroke.r - shield.radius) < 0.01 &&
+      stroke.strokeStyle === '#ffffff' &&
+      stroke.end - stroke.start < Math.PI,
+  );
+  assert.ok(sparkArc, 'the simple shield draws a bright impact arc');
+
   const pillCtx = new GeometryContext2D();
   draw(pillCtx, state, { labelScale: 1.4 });
   const pills = pillCtx.shapes.filter(
     (shape) => shape.kind === 'fill' && shape.style === BADGE_FILL,
   );
   assert.ok(
-    pills.length >= state.planets.length + 1,
-    'planet counts and the shield time pill draw',
+    pills.length >= state.planets.length,
+    'planet counts draw as fleet-style pills',
+  );
+  const clocks = pillCtx.shapes.filter(
+    (shape) => shape.kind === 'fill' && shape.style === SHIELD_CLOCK_FILL,
+  );
+  assert.equal(clocks.length, 1, 'the shield timer draws its own clock capsule');
+  const clockShape = clocks[0];
+  assert.equal(
+    pills.some((pill) => shapesOverlap(pill, clockShape)),
+    false,
+    'no planet count pill overlaps the shield clock capsule',
   );
   const bankShape = pillCtx.shapes.find(
     (shape) => shape.kind === 'fill' && shape.style === 'rgba(3, 8, 16, 0.86)',
   );
   assert.ok(bankShape, 'the fallback shield bank draws its backdrop');
-  for (const pill of pills) {
+  for (const pill of [...pills, clockShape]) {
     assert.equal(
       shapesOverlap(pill, bankShape),
       false,
-      'count and time pills stay clear of the shield bank',
+      'count pills and the clock capsule stay clear of the shield bank',
     );
   }
   const shieldAtPhone = fallbackShieldGeometry(state, 2, 1.4);
+  const clockDistance = Math.hypot(
+    clockShape.cx - shieldAtPhone.center.x,
+    clockShape.cy - shieldAtPhone.center.y,
+  );
+  const clockAngle = Math.atan2(
+    clockShape.cy - shieldAtPhone.center.y,
+    clockShape.cx - shieldAtPhone.center.x,
+  );
   assert.ok(
-    pills.some(
-      (pill) =>
-        Math.abs(pill.cx - shieldAtPhone.center.x) < 1 &&
-        pill.cy < shieldAtPhone.center.y - shieldAtPhone.radius,
+    clockDistance > shieldAtPhone.radius &&
+      clockDistance < shieldAtPhone.radius + 60 * 1.4 &&
+      Math.abs(clockAngle - Math.PI / 4) < 0.15,
+    'the shield clock stays attached to the bubble at its own lower-right anchor',
+  );
+  const clockCtx = new FakeContext2D();
+  draw(clockCtx, state, { labelScale: 1.4 });
+  const clockStrokes = strokeRecords(clockCtx.calls);
+  const phoneSparkArc = clockStrokes.find(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shieldAtPhone.center.x) < 0.01 &&
+      Math.abs(stroke.y - shieldAtPhone.center.y) < 0.01 &&
+      Math.abs(stroke.r - shieldAtPhone.radius) < 0.01 &&
+      stroke.strokeStyle === '#ffffff' &&
+      stroke.end - stroke.start < Math.PI,
+  );
+  assert.ok(phoneSparkArc, 'the phone shield draws a bright impact arc');
+  const phoneSparkBearing = (phoneSparkArc.start + phoneSparkArc.end) / 2;
+  const phoneSparkX =
+    shieldAtPhone.center.x + Math.cos(phoneSparkBearing) * shieldAtPhone.radius;
+  const phoneSparkY =
+    shieldAtPhone.center.y + Math.sin(phoneSparkBearing) * shieldAtPhone.radius;
+  for (const shape of [...pills, ...clocks]) {
+    assert.ok(
+      pointToShapeGap(phoneSparkX, phoneSparkY, shape) > 6,
+      'the simple impact spark clears every count pill and the shield clock',
+    );
+  }
+
+  const iconRadius = 5.6 * 1.4;
+  const iconX = clockShape.minX + 6 * 1.4 + iconRadius;
+  const iconStyles = clockStrokes
+    .filter(
+      (stroke) =>
+        stroke.kind === 'arc' &&
+        Math.abs(stroke.x - iconX) < 0.01 &&
+        Math.abs(stroke.y - clockShape.cy) < 0.01 &&
+        Math.abs(stroke.r - iconRadius) < 0.01,
+    )
+    .map((stroke) => stroke.strokeStyle);
+  assert.ok(
+    iconStyles.includes(SHIELD_RIM) && iconStyles.includes(SHIELD_CORE),
+    'the fallback shield timer carries a clock face',
+  );
+  const phoneBubble = shieldAtPhone.center.x +
+    Math.cos(Math.PI / 4) * shieldAtPhone.radius;
+  const phoneBubbleY =
+    shieldAtPhone.center.y + Math.sin(Math.PI / 4) * shieldAtPhone.radius;
+  assert.ok(
+    clockStrokes.some(
+      (stroke) =>
+        stroke.kind === 'segment' &&
+        stroke.strokeStyle === SHIELD_RIM &&
+        Math.min(
+          Math.hypot(stroke.from.x - phoneBubble, stroke.from.y - phoneBubbleY),
+          Math.hypot(stroke.to.x - phoneBubble, stroke.to.y - phoneBubbleY),
+        ) < 0.5,
     ),
-    'a seconds pill sits over the shielded planet',
+    'a stem joins the fallback clock capsule to the bubble rim',
   );
 
   const calmA = new FakeContext2D();
   const calmB = new FakeContext2D();
+  const calmQuiet = new FakeContext2D();
   draw(calmA, state, { labelScale: 1, reducedMotion: true });
   draw(calmB, state, { labelScale: 1, reducedMotion: true, visualTick: 2510 });
+  draw(calmQuiet, quietState, { labelScale: 1, reducedMotion: true });
   assert.deepEqual(calmB.calls, calmA.calls, 'reduced motion keeps the hit calm and still');
+  assert.notDeepEqual(
+    calmA.calls,
+    calmQuiet.calls,
+    'reduced motion still shows a steady hit acknowledgement',
+  );
+  const calmStrokes = strokeRecords(calmA.calls);
+  const calmHalo = ringStrokes(calmStrokes, SHIELD_GLOW)[0];
+  const quietCalmHalo = ringStrokes(
+    strokeRecords(calmQuiet.calls),
+    SHIELD_GLOW,
+  )[0];
+  assert.ok(calmHalo && quietCalmHalo);
+  assert.ok(
+    calmHalo.lineWidth > quietCalmHalo.lineWidth &&
+      calmHalo.globalAlpha > quietCalmHalo.globalAlpha + 0.1,
+    'reduced motion keeps a steadier halo without pulsing',
+  );
+  const calmFlare = calmStrokes.filter(
+    (stroke) =>
+      stroke.kind === 'arc' &&
+      Math.abs(stroke.x - shield.center.x) < 0.01 &&
+      Math.abs(stroke.y - shield.center.y) < 0.01 &&
+      Math.abs(stroke.r - shield.radius) < 0.01 &&
+      stroke.strokeStyle === SHIELD_CORE &&
+      Math.abs(stroke.end - stroke.start - 0.84) < 1e-3,
+  );
+  assert.ok(calmFlare.length >= 1, 'reduced motion keeps one steady flare');
+  for (const flare of calmFlare) {
+    assert.ok(
+      flare.globalAlpha >= 0.55 && flare.globalAlpha <= 0.9,
+      'the reduced-motion flare is strong but calm',
+    );
+  }
   assert.equal(
-    strokeRecords(calmA.calls).filter(
+    calmStrokes.filter(
       (stroke) =>
         stroke.kind === 'arc' &&
         Math.abs(stroke.x - shield.center.x) < 0.01 &&

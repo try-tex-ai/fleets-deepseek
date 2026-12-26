@@ -133,6 +133,7 @@ const SHIELD_RIM = '#63ccff';
 const SHIELD_GLOW = '#2b9fe0';
 const SHIELD_REFUSE = '#ff7a5c';
 const SHIELD_REFUSE_LIGHT = '#ffd6ad';
+const SHIELD_CLOCK_FILL = 'rgba(4, 18, 30, 0.95)';
 const SHIELD_HIT_PERIOD = 10;
 const SHIELD_HIT_PHASE = 4;
 const SHIELD_HUD_HEIGHT = 26;
@@ -290,9 +291,9 @@ function drawBoard(ctx, state, safeView) {
         transform.scale,
         labelScale,
       );
-      const pill = shieldTimePillMetrics(ctx, planet, center, shieldRadius, labelScale);
-      extraObstacles.push(pill.rect);
-      shieldRings.push({ planet, center, radius: shieldRadius, pill });
+      const clock = shieldClockMetrics(ctx, planet, center, shieldRadius, labelScale);
+      extraObstacles.push(clock.rect);
+      shieldRings.push({ planet, center, radius: shieldRadius, clock });
     }
   }
 
@@ -325,7 +326,19 @@ function drawBoard(ctx, state, safeView) {
   drawDeathFeedback(ctx, state, transform);
 
   if (shieldUi) {
+    const blockers = fallbackHitBlockers(labelLayout, shieldRings);
+    const hitReach = shieldRingScaleFor(labelScale);
     for (const ring of shieldRings) {
+      const hitBearing = fallbackHitBearing(
+        blockers,
+        ring.center.x,
+        ring.center.y,
+        ring.radius,
+        ring.planet.id,
+        visualTick,
+        reducedMotion,
+        hitReach,
+      );
       drawFallbackRaisedShield(
         ctx,
         state,
@@ -335,9 +348,10 @@ function drawBoard(ctx, state, safeView) {
         labelScale,
         visualTick,
         reducedMotion,
+        hitBearing,
       );
     }
-    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.pill);
+    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.clock);
     if (hold) {
       const planet = state.planets.find((candidate) => candidate.id === hold.planetId);
       if (planet) {
@@ -408,6 +422,7 @@ function drawFallbackRaisedShield(
   labelScale,
   tick,
   reducedMotion,
+  hitBearing,
 ) {
   const shieldTicks = shieldTicksOf(planet);
   if (!(shieldTicks > 0)) return;
@@ -420,10 +435,14 @@ function drawFallbackRaisedShield(
     SHIELD_HIT_PERIOD;
   const pulse =
     hit.live && !reducedMotion ? hit.strength * (1 - beat) * (1 - beat) : 0;
-  const steady = reducedMotion && hit.active ? 0.35 : 0;
+  const steady = reducedMotion && hit.active ? 0.5 : 0;
+  const bearing = Number.isFinite(hitBearing)
+    ? hitBearing
+    : -Math.PI / 2 + ((planet.id * 1.7) % TAU);
   const x = center.x;
   const y = center.y;
   const r = radius;
+  const innerRadius = Math.max(1, r - 4.4 * ringScale);
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -432,21 +451,21 @@ function drawFallbackRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.fillStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.05 + 0.05 * pulse + 0.02 * steady;
+  ctx.globalAlpha = 0.05 + 0.22 * pulse + 0.06 * steady;
   ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.strokeStyle = SHIELD_GLOW;
-  ctx.globalAlpha = 0.2 + 0.34 * pulse + 0.1 * steady;
-  ctx.lineWidth = 12 * ringScale;
+  ctx.globalAlpha = 0.22 + 0.55 * pulse + 0.26 * steady;
+  ctx.lineWidth = (12 + 8 * pulse + 4 * steady) * ringScale;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.strokeStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.28 + 0.3 * pulse;
-  ctx.lineWidth = 6.2 * ringScale;
+  ctx.globalAlpha = 0.28 + 0.42 * pulse;
+  ctx.lineWidth = (6.2 + 3.2 * pulse) * ringScale;
   ctx.stroke();
 
   ctx.beginPath();
@@ -459,16 +478,31 @@ function drawFallbackRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.strokeStyle = SHIELD_RIM;
-  ctx.globalAlpha = 0.42 + 0.25 * pulse + steady;
-  ctx.lineWidth = 1.5 * ringScale;
+  ctx.globalAlpha = 0.44 + 0.52 * pulse + 0.5 * steady;
+  ctx.lineWidth = (1.5 + 1.1 * pulse) * ringScale;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(x, y, Math.max(1, r - 4.6 * ringScale), 0, TAU);
+  ctx.arc(x, y, innerRadius, 0, TAU);
   ctx.strokeStyle = SHIELD_CORE;
-  ctx.globalAlpha = 0.2 + 0.18 * pulse + 0.12 * steady;
-  ctx.lineWidth = 1 * ringScale;
+  ctx.globalAlpha = 0.22 + 0.38 * pulse + 0.18 * steady;
+  ctx.lineWidth = (1.05 + 0.85 * pulse) * ringScale;
   ctx.stroke();
+
+  if (pulse > 0.008) {
+    ctx.beginPath();
+    ctx.arc(x, y, innerRadius, 0, TAU);
+    ctx.strokeStyle = SHIELD_GLOW;
+    ctx.globalAlpha = 0.34 * pulse;
+    ctx.lineWidth = (8 + 4 * pulse) * ringScale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, innerRadius, 0, TAU);
+    ctx.strokeStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.78 * pulse;
+    ctx.lineWidth = (2.2 + 1.2 * pulse) * ringScale;
+    ctx.stroke();
+  }
 
   const sunBearing = -2.31;
   ctx.beginPath();
@@ -480,7 +514,7 @@ function drawFallbackRaisedShield(
     sunBearing + 0.42,
   );
   ctx.strokeStyle = SHIELD_CORE;
-  ctx.globalAlpha = 0.5 + 0.25 * pulse;
+  ctx.globalAlpha = 0.5 + 0.35 * pulse;
   ctx.lineWidth = 2.4 * ringScale;
   ctx.stroke();
 
@@ -489,7 +523,7 @@ function drawFallbackRaisedShield(
   ctx.beginPath();
   ctx.arc(x, y, r, start, end);
   ctx.strokeStyle = SHIELD_GLOW;
-  ctx.globalAlpha = 0.62;
+  ctx.globalAlpha = 0.62 + 0.2 * pulse;
   ctx.lineWidth = 9.5 * ringScale;
   ctx.stroke();
   ctx.beginPath();
@@ -512,30 +546,25 @@ function drawFallbackRaisedShield(
   ctx.fill();
 
   if (pulse > 0.008) {
-    const rippleR = r + (2 + beat * 12) * ringScale;
+    const rippleR = r + (3 + beat * 15) * ringScale;
     ctx.beginPath();
     ctx.arc(x, y, rippleR, 0, TAU);
     ctx.strokeStyle = SHIELD_CORE;
-    ctx.globalAlpha = 0.86 * pulse;
-    ctx.lineWidth = (3.4 - 1.6 * beat) * ringScale;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.lineWidth = (4.4 - 1.8 * beat) * ringScale;
     ctx.stroke();
-    const pulseIndex = Math.floor(
-      (displayTick + planet.id * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
-    );
-    const bearing =
-      -Math.PI / 2 + ((planet.id * 1.7 + pulseIndex * 2.399) % TAU);
     const half = 0.38 + 0.26 * (1 - beat);
     ctx.beginPath();
     ctx.arc(x, y, r, bearing - half, bearing + half);
     ctx.strokeStyle = SHIELD_RIM;
-    ctx.globalAlpha = 0.6 * pulse;
-    ctx.lineWidth = 13 * ringScale;
+    ctx.globalAlpha = 0.72 * pulse;
+    ctx.lineWidth = (16 - 3 * beat) * ringScale;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(x, y, r, bearing - half * 0.85, bearing + half * 0.85);
     ctx.strokeStyle = '#ffffff';
     ctx.globalAlpha = 0.98 * pulse;
-    ctx.lineWidth = (5.2 - 1.6 * beat) * ringScale;
+    ctx.lineWidth = (7 - 2 * beat) * ringScale;
     ctx.stroke();
     const ix = x + Math.cos(bearing) * r;
     const iy = y + Math.sin(bearing) * r;
@@ -543,16 +572,16 @@ function drawFallbackRaisedShield(
     const ny = Math.cos(bearing);
     const ax = Math.cos(bearing);
     const ay = Math.sin(bearing);
-    const reach = (5 + beat * 6) * ringScale;
-    const spur = (5.5 - 2.5 * beat) * ringScale;
+    const reach = (8 + beat * 8) * ringScale;
+    const spur = (8.5 - 3 * beat) * ringScale;
     ctx.beginPath();
     ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
     ctx.lineTo(ix + ax * reach + nx * spur, iy + ay * reach + ny * spur);
     ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
     ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
     ctx.strokeStyle = OUTLINE;
-    ctx.globalAlpha = 0.85 * pulse;
-    ctx.lineWidth = 4.4 * ringScale;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.lineWidth = 5.4 * ringScale;
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(ix - ax * reach - nx * spur, iy - ay * reach - ny * spur);
@@ -560,17 +589,43 @@ function drawFallbackRaisedShield(
     ctx.moveTo(ix - ax * reach + nx * spur, iy - ay * reach + ny * spur);
     ctx.lineTo(ix + ax * reach - nx * spur, iy + ay * reach - ny * spur);
     ctx.strokeStyle = '#ffffff';
-    ctx.globalAlpha = 0.95 * pulse;
-    ctx.lineWidth = 2.2 * ringScale;
+    ctx.globalAlpha = 0.98 * pulse;
+    ctx.lineWidth = 3 * ringScale;
     ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 5.2 * ringScale, 0, TAU);
+    ctx.fillStyle = OUTLINE;
+    ctx.globalAlpha = 0.9 * pulse;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 3.7 * ringScale, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = Math.min(1, 0.6 + 0.4 * pulse);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 2 * ringScale, 0, TAU);
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 1;
+    ctx.fill();
   } else if (steady > 0) {
-    const bearing = -Math.PI / 2 + ((planet.id * 1.7) % TAU);
+    const ix = x + Math.cos(bearing) * r;
+    const iy = y + Math.sin(bearing) * r;
     ctx.beginPath();
     ctx.arc(x, y, r, bearing - 0.42, bearing + 0.42);
     ctx.strokeStyle = SHIELD_CORE;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = 3.6 * ringScale;
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = 4.8 * ringScale;
     ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 4.2 * ringScale, 0, TAU);
+    ctx.fillStyle = OUTLINE;
+    ctx.globalAlpha = 0.8;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ix, iy, 2.6 * ringScale, 0, TAU);
+    ctx.fillStyle = SHIELD_CORE;
+    ctx.globalAlpha = 0.85;
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -778,15 +833,111 @@ function drawFallbackShieldBank(ctx, bank) {
   ctx.restore();
 }
 
-function drawFallbackShieldTime(ctx, pill) {
-  drawPill(ctx, pill.text, pill.x, pill.y, {
-    font: pill.font,
-    height: pill.height,
-    paddingX: pill.paddingX,
-    width: pill.width,
-    accent: SHIELD_RIM,
-    textColor: SHIELD_CORE,
-  });
+function drawFallbackShieldTime(ctx, clock) {
+  const { x, y, width, height, font, paddingX, iconRadius, iconGap } = clock;
+  const ls = clock.labelScale || 1;
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const anchor = clock.anchor || { x, y };
+  const angle = Number.isFinite(clock.anchorAngle)
+    ? clock.anchorAngle
+    : Math.PI / 4;
+  const ux = Math.cos(angle);
+  const uy = Math.sin(angle);
+  const bubbleRadius = Number.isFinite(clock.bubbleRadius)
+    ? clock.bubbleRadius
+    : 0;
+  const rimX = anchor.x + ux * bubbleRadius;
+  const rimY = anchor.y + uy * bubbleRadius;
+  const support = Math.abs(ux) * halfW + Math.abs(uy) * halfH;
+  const edgeX = x - ux * support;
+  const edgeY = y - uy * support;
+  const ratio = clamp(Number(clock.ratio) || 0, 0, 1);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.moveTo(rimX, rimY);
+  ctx.lineTo(edgeX, edgeY);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 4.4 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(rimX, rimY);
+  ctx.lineTo(edgeX, edgeY);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.94;
+  ctx.lineWidth = 2 * ls;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(rimX, rimY, 4.2 * ls, 0, TAU);
+  ctx.fillStyle = OUTLINE;
+  ctx.globalAlpha = 0.92;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(rimX, rimY, 2.8 * ls, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  traceRoundedRect(ctx, x - halfW, y - halfH, width, height, halfH);
+  ctx.strokeStyle = OUTLINE;
+  ctx.globalAlpha = 0.76;
+  ctx.lineWidth = 3 * ls;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = SHIELD_CLOCK_FILL;
+  ctx.fill();
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.92;
+  ctx.lineWidth = Math.max(1.05, 1.25 * ls);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const iconX = x - halfW + paddingX + iconRadius;
+  const iconY = y;
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, iconRadius, 0, TAU);
+  ctx.strokeStyle = SHIELD_RIM;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = 1.5 * ls;
+  ctx.stroke();
+  const start = -Math.PI / 2;
+  const end = start + TAU * ratio;
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, iconRadius, start, end);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 2.1 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(iconX, iconY);
+  ctx.lineTo(
+    iconX + Math.cos(end) * iconRadius * 0.62,
+    iconY + Math.sin(end) * iconRadius * 0.62,
+  );
+  ctx.moveTo(iconX - iconRadius * 0.4, iconY);
+  ctx.lineTo(iconX + iconRadius * 0.4, iconY);
+  ctx.strokeStyle = SHIELD_CORE;
+  ctx.globalAlpha = 0.86;
+  ctx.lineWidth = 1.25 * ls;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, 1.6 * ls, 0, TAU);
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.globalAlpha = 1;
+  ctx.fill();
+
+  ctx.font = font;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = SHIELD_CORE;
+  ctx.fillText(clock.text, iconX + iconRadius + iconGap, y + 0.5);
+  ctx.restore();
 }
 
 function hashUnit(seed, index, salt) {
@@ -969,27 +1120,105 @@ function shieldBankMetrics(ctx, state, labelScale) {
   return metrics;
 }
 
-function shieldTimePillMetrics(ctx, planet, center, radius, labelScale) {
+function shieldClockMetrics(ctx, planet, center, radius, labelScale) {
   const text = `${shieldSecondsOf(planet)}s`;
   const font = scaledFont(FONT_BADGE_SMALL, labelScale);
-  const height = 17 * labelScale;
+  const height = 21 * labelScale;
   const paddingX = 6 * labelScale;
-  const width = pillWidthFor(ctx, text, font, height, paddingX);
-  const y = clamp(
-    center.y - radius - height / 2 - 6 * labelScale,
-    height / 2 + 4,
-    VIEW_HEIGHT - height / 2 - 4,
-  );
+  const iconRadius = 5.6 * labelScale;
+  const iconGap = 4.6 * labelScale;
+  ctx.save();
+  ctx.font = font;
+  const textWidth = ctx.measureText
+    ? ctx.measureText(text).width
+    : text.length * 7 * labelScale;
+  ctx.restore();
+  const width = paddingX * 2 + iconRadius * 2 + iconGap + textWidth;
+  const angle = Math.PI / 4;
+  const support =
+    Math.abs(Math.cos(angle)) * (width / 2) +
+    Math.abs(Math.sin(angle)) * (height / 2);
+  const distance = radius + 6 * labelScale + support;
+  const x = center.x + Math.cos(angle) * distance;
+  const y = center.y + Math.sin(angle) * distance;
   return {
     text,
     font,
     height,
     paddingX,
     width,
-    x: center.x,
+    iconRadius,
+    iconGap,
+    textWidth,
+    labelScale,
+    ratio: clamp(shieldTicksOf(planet) / SHIELD_TICKS, 0, 1),
+    x,
     y,
-    rect: rectFromCenter(center.x, y, width + 4, height + 4),
+    anchor: center,
+    bubbleRadius: radius,
+    anchorAngle: angle,
+    rect: rectFromCenter(x, y, width + 4, height + 4),
   };
+}
+
+function pointRectDistance(px, py, rect) {
+  const nx = clamp(px, rect.minX, rect.maxX);
+  const ny = clamp(py, rect.minY, rect.maxY);
+  return Math.hypot(px - nx, py - ny);
+}
+
+function fallbackHitBlockers(labelLayout, shieldRings) {
+  const blockers = [];
+  if (labelLayout) {
+    for (const map of [labelLayout.planets, labelLayout.fleets]) {
+      if (!map) continue;
+      for (const label of map.values()) {
+        if (!label) continue;
+        blockers.push(
+          rectFromCenter(label.x, label.y, label.width, label.height),
+        );
+      }
+    }
+  }
+  for (const ring of shieldRings || []) {
+    if (ring && ring.clock && ring.clock.rect) blockers.push(ring.clock.rect);
+  }
+  return blockers;
+}
+
+function fallbackHitBearing(
+  blockers,
+  cx,
+  cy,
+  radius,
+  planetId,
+  tick,
+  reducedMotion,
+  ringScale = 1,
+) {
+  const displayTick = Number.isFinite(Number(tick)) ? Number(tick) : 0;
+  const pulseIndex = Math.floor(
+    (displayTick + planetId * 3 + SHIELD_HIT_PHASE) / SHIELD_HIT_PERIOD,
+  );
+  const baseBearing = reducedMotion
+    ? -Math.PI / 2 + ((planetId * 1.7) % TAU)
+    : -Math.PI / 2 + ((planetId * 1.7 + pulseIndex * 2.399) % TAU);
+  const reach = 18 * ringScale;
+  for (let i = 0; i < 16; i += 1) {
+    const turn = i === 0 ? 0 : (i % 2 === 1 ? 1 : -1) * Math.ceil(i / 2);
+    const angle = baseBearing + (turn * TAU) / 16;
+    const px = cx + Math.cos(angle) * radius;
+    const py = cy + Math.sin(angle) * radius;
+    let clear = true;
+    for (const rect of blockers) {
+      if (pointRectDistance(px, py, rect) < reach) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return angle;
+  }
+  return baseBearing;
 }
 
 function traceOwnerShape(ctx, shape, radius) {
@@ -2403,15 +2632,15 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
       if (shieldTicksOf(planet) <= 0) continue;
       const info = planetsInfo.get(planet.id);
       const shieldRadius = info.extent + 5 * shieldRingScaleFor(labelScale);
-      const pill = shieldTimePillMetrics(
+      const clock = shieldClockMetrics(
         ctx,
         planet,
         info.center,
         shieldRadius,
         labelScale,
       );
-      extraObstacles.push(pill.rect);
-      shieldRings.push({ planet, center: info.center, radius: shieldRadius, pill });
+      extraObstacles.push(clock.rect);
+      shieldRings.push({ planet, center: info.center, radius: shieldRadius, clock });
     }
   }
 
@@ -2480,7 +2709,19 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
   drawFlightShots(ctx, state, view, byId, transform, visualTick);
 
   if (shieldUi) {
+    const blockers = fallbackHitBlockers(labelLayout, shieldRings);
+    const hitReach = shieldRingScaleFor(labelScale);
     for (const ring of shieldRings) {
+      const hitBearing = fallbackHitBearing(
+        blockers,
+        ring.center.x,
+        ring.center.y,
+        ring.radius,
+        ring.planet.id,
+        visualTick,
+        reducedMotion,
+        hitReach,
+      );
       drawFallbackRaisedShield(
         ctx,
         state,
@@ -2490,9 +2731,10 @@ function drawBodies(ctx, state, view, touch, labelScale, transform) {
         labelScale,
         visualTick,
         reducedMotion,
+        hitBearing,
       );
     }
-    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.pill);
+    for (const ring of shieldRings) drawFallbackShieldTime(ctx, ring.clock);
     if (hold) {
       const info = planetsInfo.get(hold.planetId);
       if (info) {
