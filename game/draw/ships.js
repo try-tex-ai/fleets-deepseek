@@ -36,7 +36,7 @@ import {
 const TAU = Math.PI * 2;
 const MAX_PLANETS = 12;
 const MAX_HULLS = 400;
-const MAX_FX = 6000;
+const MAX_FX = 7000;
 const FLOATS_PER_FX = 13;
 const FLOATS_PER_HULL_VERT = 9;
 const FLOATS_PER_HULL_INSTANCE = 8;

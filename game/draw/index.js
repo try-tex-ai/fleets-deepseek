@@ -499,6 +499,7 @@ export function createLook({
   fallbackReason = null;
   warmed = false;
   setCanvasVisible(true);
+  resize();
 
   onContextLost = function handleContextLost(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
@@ -542,9 +543,14 @@ export function createLook({
           ? Number(state.tick)
           : 0;
     const reducedMotion = view.reducedMotion === true;
+    const touching = safe.touching === true;
     const cameraView = lookRect
       ? { ...view, look: lookRect }
-      : view;
+      : { ...view };
+    if (touching) {
+      cameraView.touch = true;
+      cameraView.dragging = true;
+    }
     const cameraRect = camera.update({ state, flight, view: cameraView, tick, reducedMotion });
     return {
       state,

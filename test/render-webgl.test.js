@@ -724,6 +724,14 @@ test('marks layouts never overlap at desktop, phone and max label scale', () => 
       const layout = layoutMarks({ state, flight, view: viewFor({ labelScale }), labelScale });
       assertLayoutClear(layout, labelScale);
       const hud = hudLayout(state, labelScale);
+      for (let i = 0; i < hud.rects.length; i += 1) {
+        const rect = hud.rects[i];
+        assert.ok(rect.minX >= 0 && rect.maxX <= VIEW_WIDTH && rect.minY >= 0 && rect.maxY <= VIEW_HEIGHT);
+        for (let j = i + 1; j < hud.rects.length; j += 1) {
+          assert.equal(rectsOverlap(rect, hud.rects[j]), false, 'score strip sections do not overlap');
+        }
+      }
+      assert.ok(hud.leadText.length > 0);
       for (const item of layout.placements) {
         for (const rect of hud.rects) {
           assert.equal(
